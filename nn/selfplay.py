@@ -172,6 +172,11 @@ def _worker(task):
     shard = os.path.join(out_dir, "shard_%04d.jsonl" % wid)
     written = plies = 0
     wins = {"w": 0, "b": 0, "d": 0}
+    # How decided the search was, summed over positions. Free: the visit distribution is
+    # already computed for the policy target, and this is the one number that says
+    # whether the simulation budget is the binding constraint -- an undecided search
+    # trains the network to be undecided. See `generate` for how it is read.
+    sharp = {"maxp": 0.0, "entropy": 0.0, "uniform": 0.0}
     started = time.time()
     with open(shard, "w") as fh:
         for g in range(games):
@@ -181,9 +186,15 @@ def _worker(task):
             fh.flush()
             written += len(recs)
             plies += len(recs)
+            for rec in recs:
+                ps = np.array([p for _, p in rec["visits"]], dtype=np.float64)
+                if ps.size:
+                    sharp["maxp"] += float(ps.max())
+                    sharp["entropy"] += float(-(ps * np.log(ps)).sum())
+                sharp["uniform"] += float(np.log(max(1, rec["n_legal"])))
             wins["w" if res > 0 else "b" if res < 0 else "d"] += 1
     return {"worker": wid, "games": games, "records": written, "plies": plies,
-            "wins": wins, "seconds": time.time() - started}
+            "wins": wins, "sharp": sharp, "seconds": time.time() - started}
 
 
 def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, seed, device):
@@ -208,8 +219,21 @@ def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, se
           % (name, tot_games, tot_recs, elapsed, tot_games / elapsed, tot_recs / elapsed))
     print("  W %d  B %d  draw %d   mean game %.1f plies"
           % (wins["w"], wins["b"], wins["d"], tot_recs / max(1, tot_games)))
+
+    # The search's own verdict on its budget. `ratio` is the visit distribution's entropy
+    # as a fraction of a uniform choice among the legal moves: 1.0 means the search ended
+    # no more decided than a coin toss over everything legal, and the policy target it
+    # writes says nothing. Run zero1 sat near the top of that range at 400 simulations,
+    # which is what identified the budget rather than the training as the constraint.
+    sharp = {k: sum(s["sharp"][k] for s in stats) for k in ("maxp", "entropy", "uniform")}
+    ratio = sharp["entropy"] / sharp["uniform"] if sharp["uniform"] else 0.0
+    print("  search sharpness: max-prob %.3f, entropy %.2f of uniform %.2f (%.0f%%)"
+          % (sharp["maxp"] / max(1, tot_recs), sharp["entropy"] / max(1, tot_recs),
+             sharp["uniform"] / max(1, tot_recs), 100 * ratio))
+
     return {"dir": out_dir, "games": tot_games, "records": tot_recs,
-            "seconds": elapsed, "wins": wins}
+            "seconds": elapsed, "wins": wins,
+            "max_prob": sharp["maxp"] / max(1, tot_recs), "entropy_ratio": ratio}
 
 
 def load_records(name):
