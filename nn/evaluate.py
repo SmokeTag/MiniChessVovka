@@ -23,10 +23,12 @@ series -- the same discipline `eval_version` enforces on the opening book.
 **A ladder, not one instrument.** A single opponent is only informative while the
 subject is near it: depth-2 alpha-beta read 0/40 for the first nine iterations of run
 zero1 while the network was improving fastest, because a floor tells you nothing about
-how far below it you are. So the battery spans a range -- random, two alpha-beta depths,
-and a fixed network anchor -- and the rung that carries the signal moves up as the
-subject improves. Expect saturated rungs at both ends of any single run; they are what
-makes the ladder work, not wasted games.
+how far below it you are. So the battery spans a range -- random, three alpha-beta
+depths, and a fixed network anchor -- and the rung that carries the signal moves up as
+the subject improves. Expect saturated rungs at both ends of any single run; they are
+what makes the ladder work, not wasted games. A fourth alpha-beta depth (8) exists but
+is opt-in via `--deep`: it costs enough per move that it should not be sunk into a
+routine measurement, only asked for once the subject is plausibly near depth 6.
 
 **The anchor is the tracked checkpoint, not "the previous best".** `weights/` holds
 milestone networks in git precisely so a reference can be immune to a retrain, a cleaned
@@ -70,7 +72,7 @@ from nn import paths
 # The battery. Changing anything in this block means bumping BATTERY_VERSION.
 # ---------------------------------------------------------------------------
 
-BATTERY_VERSION = 1
+BATTERY_VERSION = 2
 
 SIMULATIONS = 400       # what self-play spends per move, so this is what a run's weights were shaped by
 BATCH = 16              # virtual loss is worth ~8x here; above this the boundary, not the GPU, is the cost
@@ -89,14 +91,18 @@ RUNGS = (
     {"key": "alphabeta-d2", "kind": "alphabeta", "depth": 2, "games_scale": 1.0},
     # The working rung for anything past the bootstrap network.
     {"key": "alphabeta-d4", "kind": "alphabeta", "depth": 4, "games_scale": 1.0},
+    # Costs roughly ten times depth 4 per move; scaled down rather than dropped, since a
+    # run this long is expected to reach and pass it.
+    {"key": "alphabeta-d6", "kind": "alphabeta", "depth": 6, "games_scale": 0.6},
     # The anchor: the milestone network tracked in git, at the same simulation budget.
     # This is the rung that answers "has self-play passed the teacher-trained net yet".
     {"key": "anchor-v0.2", "kind": "anchor", "path": ANCHOR, "games_scale": 1.0},
 )
 
-# Off by default: depth 6 costs roughly ten times depth 4 per move and only starts
-# carrying information once the subject is close to it.
-DEEP_RUNG = {"key": "alphabeta-d6", "kind": "alphabeta", "depth": 6, "games_scale": 0.6}
+# Off by default: depth 8 costs enough per move (well past depth 6's already-steep
+# jump) that it is not worth sinking into a routine measurement -- ask for it with
+# --deep once the subject looks like it is closing on depth 6.
+DEEP_RUNG = {"key": "alphabeta-d8", "kind": "alphabeta", "depth": 8, "games_scale": 0.3}
 
 # ---------------------------------------------------------------------------
 
@@ -357,7 +363,7 @@ def main():
     ap.add_argument("--games", type=int, default=None,
                     help="games for a full-weight rung (default %d)" % GAMES)
     ap.add_argument("--quick", action="store_true", help="half the games; a look, not a record")
-    ap.add_argument("--deep", action="store_true", help="add the depth-6 rung (slow)")
+    ap.add_argument("--deep", action="store_true", help="add the depth-8 rung (very slow)")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--verbose", action="store_true",
                     help="let the engine's own per-search chatter through")
