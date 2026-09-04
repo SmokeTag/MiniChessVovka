@@ -20,6 +20,15 @@ nothing about the measurement moved between them. Changing any constant means bu
 the version, and `--history` then refuses to draw the old rows and the new ones as one
 series -- the same discipline `eval_version` enforces on the opening book.
 
+**Rungs are not weighted equally, and cost is only half the reason.** A rung's games are
+set by what it is *for*. Random and depth 2 are smoke tests -- they saturate early and
+40/100 games is plenty to catch a regression. Depth 6 is the frontier: expensive at 11.4s
+a game, and coarse on purpose, because placing the subject near a depth is a cruder
+question than measuring how far it moved. The anchor and depth 4 are where a run's
+progress actually shows, so they carry 400 and 300 games. The alternative -- scaling
+every rung up together with `--games` -- spends almost all of the extra time on depth 6,
+which is the rung that needs it least.
+
 **A ladder, not one instrument.** A single opponent is only informative while the
 subject is near it: depth-2 alpha-beta read 0/40 for the first nine iterations of run
 zero1 while the network was improving fastest, because a floor tells you nothing about
@@ -72,7 +81,7 @@ from nn import paths
 # The battery. Changing anything in this block means bumping BATTERY_VERSION.
 # ---------------------------------------------------------------------------
 
-BATTERY_VERSION = 2
+BATTERY_VERSION = 3
 
 SIMULATIONS = 400       # what self-play spends per move, so this is what a run's weights were shaped by
 BATCH = 16              # virtual loss is worth ~8x here; above this the boundary, not the GPU, is the cost
@@ -89,14 +98,21 @@ RUNGS = (
     # The low rung. Saturates upward early -- a trained net with a tree beats it -- and
     # is kept because a regression is visible here before anywhere else.
     {"key": "alphabeta-d2", "kind": "alphabeta", "depth": 2, "games_scale": 1.0},
-    # The working rung for anything past the bootstrap network.
-    {"key": "alphabeta-d4", "kind": "alphabeta", "depth": 4, "games_scale": 1.0},
+    # The working rung for anything past the bootstrap network, and in zero2 the only one
+    # that moved over ten iterations -- so it gets the games to say so with a straight
+    # face. Cheap enough (1.3s a game) that 300 costs six minutes.
+    {"key": "alphabeta-d4", "kind": "alphabeta", "depth": 4, "games_scale": 3.0},
     # Costs roughly ten times depth 4 per move; scaled down rather than dropped, since a
     # run this long is expected to reach and pass it.
     {"key": "alphabeta-d6", "kind": "alphabeta", "depth": 6, "games_scale": 0.6},
     # The anchor: the milestone network tracked in git, at the same simulation budget.
-    # This is the rung that answers "has self-play passed the teacher-trained net yet".
-    {"key": "anchor-v0.2", "kind": "anchor", "path": ANCHOR, "games_scale": 1.0},
+    # This is the rung that answers "has self-play passed the teacher-trained net yet",
+    # and being a fixed network it is also the only rung that tracks a run's *progress*
+    # rather than its placement -- so it carries the most games of any of them. At 100 it
+    # could not: zero2's iterations 8 and 18 read 0.630 and 0.640 here (+/-0.048) while a
+    # 400-game head-to-head between those same two checkpoints measured 0.532 +/- 0.025.
+    # It is also the cheapest informative rung, 1.6s a game against depth 6's 11.4s.
+    {"key": "anchor-v0.2", "kind": "anchor", "path": ANCHOR, "games_scale": 4.0},
 )
 
 # Off by default: depth 8 costs enough per move (well past depth 6's already-steep
