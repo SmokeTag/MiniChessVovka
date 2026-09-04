@@ -39,6 +39,7 @@ class BoardView:
     """Flat snapshot handed to the renderer — live position or a historical one."""
 
     def __init__(self, board, hands, turn, last_move, check_square, needs_promotion,
+                 promoted=frozenset(),
                  result_title="", result_detail="", result_color=PANEL_COLORS['text']):
         self.board = board
         self.hands = hands
@@ -46,6 +47,9 @@ class BoardView:
         self.last_move = last_move
         self.check_square = check_square
         self.needs_promotion = needs_promotion
+        # Squares whose piece was promoted there — marked on the board, because such a
+        # piece returns to the hand as a pawn and otherwise looks like the real thing.
+        self.promoted = promoted
         self.result_title = result_title
         self.result_detail = result_detail
         self.result_color = result_color
@@ -520,7 +524,8 @@ class Game:
                 last_move=snap.get('last_move'),
                 check_square=self.check_square_for(snap['board'], self.gs.king_pos,
                                                   snap['current_turn']),
-                needs_promotion=False)
+                needs_promotion=False,
+                promoted=snap.get('promoted_pieces', frozenset()))
 
         title, detail, color = "", "", PANEL_COLORS['text']
         if self.gs.checkmate:
@@ -540,6 +545,7 @@ class Game:
             check_square=self.check_square_for(self.gs.board, self.gs.king_pos,
                                                self.gs.current_turn),
             needs_promotion=self.gs.needs_promotion_choice,
+            promoted=self.gs.promoted_pieces,
             result_title=title, result_detail=detail, result_color=color)
 
     @staticmethod

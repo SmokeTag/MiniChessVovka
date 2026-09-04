@@ -119,3 +119,67 @@ def test_the_engine_toggle_is_present_and_its_own_control(game):
     assert 'save_book' in buttons
     assert buttons['toggle_engine'] != buttons['save_book'], (
         "the engine toggle and the book button are the same rect again")
+
+
+def _differing_pixels(a, b):
+    """Coordinates where two same-size surfaces differ.
+
+    Row-slice comparison first so this stays a byte compare in C for the ~99% of rows
+    that match; `pygame.surfarray` would be the obvious tool but it needs numpy, which
+    the test suite deliberately runs without.
+    """
+    w, h = a.get_size()
+    to_bytes = getattr(pygame.image, 'tobytes', pygame.image.tostring)
+    ra, rb = to_bytes(a, 'RGB'), to_bytes(b, 'RGB')
+    stride = w * 3
+    out = []
+    for y in range(h):
+        lo = y * stride
+        if ra[lo:lo + stride] == rb[lo:lo + stride]:
+            continue
+        for x in range(w):
+            px = lo + x * 3
+            if ra[px:px + 3] != rb[px:px + 3]:
+                out.append((x, y))
+    return out
+
+
+def test_a_promoted_piece_is_marked_and_only_on_its_own_square(game):
+    """A promoted piece returns to the hand as a pawn, so it must not look like the
+    piece it became. The marker is the only thing that says so on the board."""
+    g = game.Game()
+    g.resize(1280, 1000)
+    g.relayout()
+
+    g.gs.board = [
+        ['.', '.', '.', '.', '.', 'k'],
+        ['.', 'P', '.', '.', '.', 'p'],
+        ['.', '.', '.', 'n', '.', '.'],
+        ['.', '.', '.', '.', '.', '.'],
+        ['P', '.', '.', '.', '.', '.'],
+        ['K', 'R', '.', 'B', '.', '.'],
+    ]
+    g.gs.find_kings()
+    g.gs.current_turn = 'w'
+    assert g.gs.make_move(((1, 1), (0, 1), 'N'), is_check_game_over=False)
+    assert g.gs.promoted_pieces == {(0, 1)}
+
+    g.render()
+    marked = g.screen.copy()
+
+    g.gs.promoted_pieces = set()          # same position, same knight, no marker
+    g.render()
+
+    changed = _differing_pixels(marked, g.screen)
+    assert changed, "a promoted piece rendered identically to a real one"
+
+    square = g.layout.square_rect(0, 1, g.ui.flipped)
+    outside = [c for c in changed if not square.collidepoint(c)]
+    assert not outside, (
+        "the marker painted %d pixels outside the square it belongs to, first at %s"
+        % (len(outside), outside[0]))
+
+    # A dot, not a wash over the piece: it must stay in the corner and stay small.
+    assert len(changed) < square.width * square.height * 0.1, (
+        "the marker covers %d pixels of a %dx%d square — too much of the piece"
+        % (len(changed), square.width, square.height))

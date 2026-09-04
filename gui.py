@@ -182,8 +182,25 @@ def draw_board(screen, layout, flipped):
 
     pygame.draw.rect(screen, PANEL_COLORS['border'], layout.board, layout.s(2))
 
-def draw_pieces(screen, layout, board, flipped, skip=None):
-    """Blit pieces. `skip` omits one square — the piece being dragged."""
+def draw_promoted_marker(screen, layout, rect):
+    """A small dot in the top-right corner of a square holding a promoted piece.
+
+    Top-right is the only corner `draw_board` leaves free — rank digits sit top-left
+    on the first file, file letters bottom-right on the last rank.
+    """
+    radius = max(3, int(layout.square * 0.075))
+    pad = radius + layout.s(3)
+    center = (rect.right - pad, rect.y + pad)
+    pygame.draw.circle(screen, HIGHLIGHT_COLORS['promoted_edge'], center, radius + layout.s(1))
+    pygame.draw.circle(screen, HIGHLIGHT_COLORS['promoted'], center, radius)
+
+def draw_pieces(screen, layout, board, flipped, skip=None, promoted=None):
+    """Blit pieces. `skip` omits one square — the piece being dragged.
+
+    `promoted` is the set of squares holding a piece that was promoted there. They
+    are drawn as the piece they became, so without a marker a promoted knight and a
+    real one are indistinguishable — and only one of them is a pawn once captured.
+    """
     px = int(layout.square * 0.9)
     offset = (layout.square - px) // 2
     fallback = get_font(layout.font_size(44), bold=True)
@@ -199,6 +216,8 @@ def draw_pieces(screen, layout, board, flipped, skip=None):
             else:
                 color = WHITE if get_piece_color(piece) == 'w' else BLACK
                 _text(screen, PIECE_TO_SYMBOL.get(piece, piece), fallback, color, center=rect.center)
+            if promoted and (r, f) in promoted:
+                draw_promoted_marker(screen, layout, rect)
 
 def draw_board_overlays(screen, layout, view, ui):
     """Last move, check, selection, legal targets, illegal-click flashes."""
@@ -841,7 +860,8 @@ def draw_frame(screen, layout, view, ui):
         draw_hint(screen, layout, ui.hint_ranked, ui.flipped)
     draw_board_overlays(screen, layout, view, ui)
     draw_pieces(screen, layout, view.board, ui.flipped,
-                skip=ui.drag['origin'] if ui.drag and ui.drag.get('origin') else None)
+                skip=ui.drag['origin'] if ui.drag and ui.drag.get('origin') else None,
+                promoted=view.promoted)
     draw_hands(screen, layout, view, ui, hits)
     draw_panel(screen, layout, view, ui, hits)
 

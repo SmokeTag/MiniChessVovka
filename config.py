@@ -41,6 +41,11 @@ HIGHLIGHT_COLORS = {
     'move_origin': (200, 200, 0, 60),
     'illegal': (235, 70, 60, 150),
     'drop_target': (110, 200, 255, 52),
+    # A promoted piece goes back to the hand as a pawn when captured, so it is
+    # not the piece it looks like. The dot says so; the pale edge keeps it
+    # legible on a light square as well as a dark one.
+    'promoted': (58, 48, 42),
+    'promoted_edge': (246, 240, 228),
     'undo': (150, 82, 52),
     'toggle_ai': (66, 64, 72),
     'toggle_ai_active': (46, 139, 87),

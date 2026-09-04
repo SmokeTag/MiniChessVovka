@@ -35,6 +35,16 @@ the current window size; nothing else may assume a pixel dimension. Four invaria
   per-frame `smoothscale` undoes this.
 - **Flip is a view transform only.** It must never change what is true about the position.
 
+**A promoted piece is marked.** It is drawn as the piece it became, but on capture it returns to the
+hand as a *pawn*, so an unmarked board makes a promoted knight and a real one indistinguishable at
+exactly the moment the difference costs material. `BoardView.promoted` carries the squares — live
+from `GameState.promoted_pieces`, browsed from the snapshot's copy — and `gui.draw_promoted_marker`
+puts a dot in each square's top-right corner, the one corner `draw_board` leaves free (rank digits
+sit top-left on the first file, file letters bottom-right on the last rank).
+`tests/test_gui_controls.py::test_a_promoted_piece_is_marked_and_only_on_its_own_square` renders the
+same knight with and without the flag and asserts the difference is non-empty, confined to that
+square, and small enough to still be a dot rather than a wash over the piece.
+
 Drawing takes a `BoardView` snapshot rather than reading the live `GameState`, which is what lets the
 arrow keys render any past ply from `gamestate.saved_states`. UI state lives in `main.UIState`; the
 `selected_square` / `highlighted_moves` fields on `GameState` are legacy. Hit regions are produced by
