@@ -895,7 +895,14 @@ fn extract_f32(obj: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> {
     obj.extract::<Vec<f32>>()
 }
 
-#[pyclass(name = "Mcts", unsendable)]
+/// Sendable on purpose. The tree is flat owned data -- `GameState`s and `Vec`s of POD,
+/// no `Rc`, no `RefCell`, no `Py<...>` -- so it is `Send`, and `collect` already relies
+/// on that to release the GIL. Marking it `unsendable` would pin it to the thread that
+/// built it and panic anywhere else, which is exactly what the GUI does: a fresh
+/// `AIThread` per move reusing the searcher's tree from the previous move. Concurrency
+/// is still one-at-a-time -- the GIL, plus PyO3's borrow flag on `&mut self` -- and
+/// `nn.backend` keeps two overlapping searches off the same tree.
+#[pyclass(name = "Mcts")]
 struct PyMcts {
     inner: mcts::Mcts,
 }

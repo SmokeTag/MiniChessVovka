@@ -122,6 +122,12 @@ class _Network:
         # under it is kept, while a new game, a takeback or a loaded position simply
         # fails to match and starts a fresh tree.
         self.searcher = None
+        # Held for the length of a search. The tree crosses threads freely -- the GUI
+        # runs every move on a fresh `AIThread` -- but it belongs to one line of play,
+        # and the GUI abandons a thread without joining it on a takeback, a new game or
+        # an AI toggle. A search that finds the tree busy therefore gets its own rather
+        # than interleaving descents with the search that was left running.
+        self.searcher_busy = threading.Lock()
         self.last_simulations = 0
         self.last_nodes = 0
         self.last_root_visits = 0
@@ -167,7 +173,14 @@ class _Network:
             self.searcher = mcts.Searcher(self.evaluator, batch=batch or DEFAULT_BATCH)
 
         synced = ai._sync_to_rust(gamestate)
-        tree = self.searcher.search(synced, simulations=simulations, time_limit=seconds)
+        shared = self.searcher_busy.acquire(blocking=False)
+        searcher = self.searcher if shared else mcts.Searcher(
+            self.evaluator, batch=batch or DEFAULT_BATCH, reuse=False)
+        try:
+            tree = searcher.search(synced, simulations=simulations, time_limit=seconds)
+        finally:
+            if shared:
+                self.searcher_busy.release()
         self.last_simulations = tree.simulations
         self.last_nodes = tree.nodes
         self.last_root_visits = tree.root_total_visits

@@ -167,8 +167,11 @@ class Searcher:
     position -- and means callers with no notion of "a game" (the GUI's per-move thread)
     need no extra bookkeeping.
 
-    Not thread-safe, and deliberately not shared between concurrent games: one tree
-    belongs to one line of play.
+    The tree is not thread-*affine* -- the GUI builds it on one per-move `AIThread` and
+    reuses it on the next -- but it is not thread-*safe*: one tree belongs to one line of
+    play, and two searches running at once need two searchers. `nn.backend` is what
+    enforces that for the GUI, whose abandoned searches outlive the move that started
+    them.
     """
 
     def __init__(self, evaluator, simulations=DEFAULT_SIMULATIONS, batch=DEFAULT_BATCH,

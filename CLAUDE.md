@@ -218,7 +218,12 @@ serialise on the GIL. Five things are not guessable from the code:
   and `root_total_visits` is what the root inherited. Two things belong to the root
   specifically and are re-applied rather than inherited: `set_search_root()`, and
   self-play's Dirichlet noise, which now goes in through `set_root_priors` at
-  `nn.mcts.search`'s `root_hook` because a reused root arrives already expanded.
+  `nn.mcts.search`'s `root_hook` because a reused root arrives already expanded. And
+  because it outlives the move, it also outlives the *thread*: the GUI runs every move
+  on a fresh `AIThread`, so `PyMcts` must not be `unsendable` — with that marker PyO3
+  pins the object to the thread that built it and panics on the next move. It is plain
+  owned data, so it is `Send`; what still must not overlap is two searches on **one**
+  tree, which `nn.backend` prevents by handing a second concurrent search its own.
 
 Values are in the frame of the side to move at each node, so `backup` flips sign every
 step up the path. `tests/test_mcts.py` drives all of it against a deliberately uniform

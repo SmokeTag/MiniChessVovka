@@ -416,6 +416,39 @@ def test_searcher_reuses_down_a_game_and_rebuilds_when_it_cannot():
     searcher.search(rs.from_fen(MATE_IN_ONE))
     assert searcher.rebuilt == 2, "an unreachable position must start a new tree"
 
+def test_a_tree_survives_the_thread_that_built_it():
+    """The GUI runs every engine move on a **fresh** `AIThread`, so a reused tree is
+    always handed to a thread other than the one that built it.
+
+    A `#[pyclass(unsendable)]` pins its object to the creating thread and panics
+    everywhere else, which turned the second network move of a game into a
+    `PanicException` out of `advance_to` and a move played at random. Nothing in the
+    tree is thread-affine -- flat owned `Vec`s -- so it is a plain pyclass, and this is
+    the assertion that keeps it one."""
+    import threading
+
+    searcher = mcts.Searcher(Uniform(), simulations=100, batch=8)
+    gs = opening()
+    failures = []
+
+    for _ in range(3):
+        def one_move():
+            try:
+                tree = searcher.search(gs)
+                move, _ = max(tree.root_visits(), key=lambda mv: mv[1])
+                moved.append(move)
+            except BaseException as exc:  # a PanicException is not an Exception
+                failures.append(exc)
+
+        moved = []
+        thread = threading.Thread(target=one_move)
+        thread.start()
+        thread.join()
+        assert not failures, failures[0]
+        gs = _played(gs, moved[0])
+
+    assert searcher.reused == 2, "the tree was rebuilt rather than carried across"
+
 def test_searcher_budgets_can_be_removed_for_one_move():
     """`None` means "no budget of this kind", which is not the same as "not given" --
     the GUI hands over a time limit and no simulation cap."""
