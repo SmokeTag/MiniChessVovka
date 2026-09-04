@@ -262,7 +262,15 @@ class GameState:
         self.needs_promotion_choice = False
         self.promotion_square = None
         self.last_move_for_promotion = None
+        # A new game inherits nothing from the last one. promoted_pieces is the
+        # one that bites: promotion squares are the back ranks, so a leftover
+        # entry lands on a starting knight/rook/bishop and capturing that piece
+        # puts a pawn in hand.
+        self.promoted_pieces = set()
+        self.ai_history = []
         self._all_legal_moves_cache = None
+        self._is_check_cache = None
+        self._hash_cache = None
         self._reset_position_history()
         self.save_state()
 
