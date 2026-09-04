@@ -319,28 +319,66 @@ def stderr_of(tally):
     p = score_of(tally)
     return (p * (1 - p) / n) ** 0.5
 
-def build_subject(args):
+def _device(args):
     import torch
+    return torch.device("cuda" if torch.cuda.is_available() and args.device != "cpu" else "cpu")
+
+
+def build_net_player(path, args, device, tag, sims=None):
+    """A network player from a checkpoint, configured from `args`.
+
+    Both sides of a net-vs-net match come through here, which is why it takes the whole
+    `args` rather than its own knobs: comparing two sets of *weights* only means anything
+    at one budget, so by default the opponent mirrors the subject's simulations, batch,
+    c_puct and reuse policy by construction rather than by the caller remembering to.
+
+    `sims` overrides that one field, which is what asks the other question: the same
+    weights at two budgets. A search that gains little from four times the simulations
+    has saturated, and the self-play targets it writes are as good as they are going to
+    get -- which is not something the ladder or a loss curve can tell you.
+
+    The name carries the checkpoint's basename and the budget, as `PolicyPlayer` and
+    `ValueLookaheadPlayer` already carried the basename -- with two networks in one match,
+    "mcts-400 vs mcts-400" names neither of them, and with one network at two budgets the
+    basename alone does not either.
+    """
     from nn.model import load_checkpoint
 
-    path = args.checkpoint or os.path.join(paths.checkpoint_dir(args.run, create=False), "best.pt")
     if not os.path.exists(path):
-        raise SystemExit("no checkpoint at %s -- run nn.train first" % path)
-    device = torch.device("cuda" if torch.cuda.is_available() and args.device != "cpu" else "cpu")
+        raise SystemExit("no checkpoint at %s" % path)
+    sims = args.sims if sims is None else sims
     net, meta = load_checkpoint(path, device=device)
-    print("subject: %s (epoch %s, val top1 %.4f)"
-          % (path, meta.get("epoch"), meta.get("metrics", {}).get("top1", float("nan"))))
-    if args.sims:
-        return MctsPlayer(net, device, simulations=args.sims, batch=args.batch,
-                          c_puct=args.c_puct, reuse=not args.no_reuse)
+    print("%s: %s (epoch %s, val top1 %.4f)"
+          % (tag, path, meta.get("epoch"), meta.get("metrics", {}).get("top1", float("nan"))))
+    base = os.path.basename(path)
+    if sims:
+        return MctsPlayer(net, device, simulations=sims, batch=args.batch,
+                          c_puct=args.c_puct, reuse=not args.no_reuse,
+                          name="mcts%d@%s" % (sims, base))
     if args.lookahead:
-        return ValueLookaheadPlayer(net, device, name="value1ply@%s" % os.path.basename(path))
-    return PolicyPlayer(net, device, name="policy@%s" % os.path.basename(path))
+        return ValueLookaheadPlayer(net, device, name="value1ply@%s" % base)
+    return PolicyPlayer(net, device, name="policy@%s" % base)
+
+
+def build_subject(args):
+    path = args.checkpoint or os.path.join(paths.checkpoint_dir(args.run, create=False), "best.pt")
+    if not args.checkpoint and not os.path.exists(path):
+        raise SystemExit("no checkpoint at %s -- run nn.train first" % path)
+    return build_net_player(path, args, _device(args), "subject")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--opponent", choices=["random", "alphabeta"], default="random")
+    ap.add_argument("--opponent", choices=["random", "alphabeta", "checkpoint"],
+                    default="random")
     ap.add_argument("--depth", type=int, default=2, help="alpha-beta opponent depth")
+    ap.add_argument("--opponent-checkpoint", default=None,
+                    help="opponent weights for --opponent checkpoint. Plays under the "
+                         "subject's --batch/--c-puct, and its --sims unless "
+                         "--opponent-sims says otherwise")
+    ap.add_argument("--opponent-sims", type=int, default=None,
+                    help="give the opponent a different simulation budget. Point it at "
+                         "the subject's own checkpoint to measure what search is worth: "
+                         "the same weights at 400 against 1600")
     ap.add_argument("--games", type=int, default=200)
     ap.add_argument("--seed", type=int, default=20260902)
     ap.add_argument("--opening-plies", type=int, nargs=2, default=[2, 8])
@@ -370,8 +408,15 @@ def main():
     rs.set_search_knobs({"use_book": False})
 
     subject = build_subject(args)
-    opponent = (RandomPlayer(seed=args.seed) if args.opponent == "random"
-                else AlphaBetaPlayer(args.depth))
+    if args.opponent == "checkpoint":
+        if not args.opponent_checkpoint:
+            raise SystemExit("--opponent checkpoint needs --opponent-checkpoint PATH")
+        opponent = build_net_player(args.opponent_checkpoint, args, _device(args),
+                                    "opponent", sims=args.opponent_sims)
+    elif args.opponent == "random":
+        opponent = RandomPlayer(seed=args.seed)
+    else:
+        opponent = AlphaBetaPlayer(args.depth)
 
     print("arena: %s vs %s, %d games (%d openings x 2 colours)"
           % (subject.name, opponent.name, args.games, args.games // 2))
