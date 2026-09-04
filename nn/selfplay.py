@@ -152,8 +152,43 @@ def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies):
     return pending, result_white
 
 
+# How many games are left in this batch, shared by every worker in the pool. Installed by
+# `generate` through the Pool initializer -- a synchronized ctypes value cannot be pickled
+# through `map`, only inherited at process creation.
+_CLAIM = None
+
+
+def _init_claim(counter):
+    global _CLAIM
+    _CLAIM = counter
+
+
+def _claim_game():
+    """Take one game off the shared pile; False when the batch is done.
+
+    A worker's task size is a starting share, not a quota: whoever finishes early keeps
+    claiming, so a batch ends when the *games* run out rather than when the unluckiest
+    worker finishes its slice. Game length is not a per-worker constant, and in iteration
+    0 it is not even close -- each worker seeds torch with its own seed *above*
+    `MinihouseNet()`, so it holds a different random network, and those play games of
+    visibly different lengths. zero2's first iteration measured 46.6 plies mean against
+    73.1 (0.3% vs 5.1% of games hitting the 200-ply limit) at the same plies/s, which is
+    a 1.6x spread in games per hour and left two of eight cores idle for its last 40
+    minutes. From iteration 1 on every worker loads the same checkpoint and the spread is
+    only sampling noise, but it never goes to zero.
+
+    The cost is exact reproducibility of a batch: each worker's games still come from its
+    own seeded stream, but how many it plays now depends on timing.
+    """
+    with _CLAIM.get_lock():
+        if _CLAIM.value <= 0:
+            return False
+        _CLAIM.value -= 1
+        return True
+
+
 def _worker(task):
-    (wid, games, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed, device) = task
+    (wid, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed, device) = task
     import torch
     import minichess_engine as rs
     from nn import mcts
@@ -170,7 +205,7 @@ def _worker(task):
     evaluator = mcts.Evaluator(net, device)
 
     shard = os.path.join(out_dir, "shard_%04d.jsonl" % wid)
-    written = plies = 0
+    written = plies = played = 0
     wins = {"w": 0, "b": 0, "d": 0}
     # How decided the search was, summed over positions. Free: the visit distribution is
     # already computed for the policy target, and this is the one number that says
@@ -179,7 +214,8 @@ def _worker(task):
     sharp = {"maxp": 0.0, "entropy": 0.0, "uniform": 0.0}
     started = time.time()
     with open(shard, "w") as fh:
-        for g in range(games):
+        while _claim_game():
+            played += 1
             recs, res = play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies)
             for rec in recs:
                 fh.write(json.dumps(rec) + "\n")
@@ -193,19 +229,23 @@ def _worker(task):
                     sharp["entropy"] += float(-(ps * np.log(ps)).sum())
                 sharp["uniform"] += float(np.log(max(1, rec["n_legal"])))
             wins["w" if res > 0 else "b" if res < 0 else "d"] += 1
-    return {"worker": wid, "games": games, "records": written, "plies": plies,
+    return {"worker": wid, "games": played, "records": written, "plies": plies,
             "wins": wins, "sharp": sharp, "seconds": time.time() - started}
 
 
 def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, seed, device):
     out_dir = paths.subdir("selfplay", name)
+    # The even split only decides how many workers are worth starting -- each one then
+    # claims games from a shared pile (`_claim_game`) rather than owning a slice, so a
+    # fast worker absorbs a slow one's remainder instead of finishing early and idling.
     per = [games // workers + (1 if i < games % workers else 0) for i in range(workers)]
-    tasks = [(i, per[i], out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed + i * 7919, device)
+    tasks = [(i, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed + i * 7919, device)
              for i in range(workers) if per[i] > 0]
 
     started = time.time()
     ctx = mp.get_context("spawn")
-    with ctx.Pool(len(tasks)) as pool:
+    remaining = ctx.Value("i", games)
+    with ctx.Pool(len(tasks), initializer=_init_claim, initargs=(remaining,)) as pool:
         stats = pool.map(_worker, tasks)
 
     elapsed = time.time() - started
