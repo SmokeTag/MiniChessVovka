@@ -30,16 +30,36 @@
 #                            visibility -- which the free per-iteration diagnostics
 #                            (policy entropy, value MAE, search sharpness) cover.
 #
+# Re-sized again at iteration 19, because the run had stopped improving: iter018 beat
+# iter008 only 0.532 +/- 0.025 over 400 games, and 0.525 with 1600 sims a side, so the
+# plateau was in the weights and not in a starved measurement. Learning rate, policy
+# collapse and capacity were each tested against it and each ruled out -- a 96x8 network
+# fits the same window 0.09 nats better and then plays the 64x6 one to 0.510 +/- 0.025.
+#
+#   sims      800 -> 3200   The only lever that measured positive. iter018 against its own
+#                           weights at 800 sims: +76 Elo at 1600, +134 at 2400, +154 at
+#                           3200, +189 at 5000, +234 at 10000. About 70 Elo a doubling
+#                           with no knee anywhere, so the budget is bounded by what it
+#                           costs in games rather than by where search stops paying.
+#   games   12000 -> 5000   What 3200 sims costs at roughly 2.5h an iteration. Still 2.5x
+#                           zero1's 2,000 -- the count that failed to beat noise, and the
+#                           floor this trade has to stay above.
+#
+# And a correction to the "sims 400 -> 800" note above: search sharpness does not say
+# whether the budget is enough. zero2 read a decided 24% and still lost 0.713 to four
+# times the simulations. Sharpness is confidence, not correctness -- do not cut sims on it.
+#
 # Watch it with:  ./zero_status.sh zero2      Register a checkpoint:  python -m nn.evaluate
+# Stop it with:   ./stop_zero.sh zero2        (after the current iteration, losing nothing)
 set -uo pipefail
 cd "$(dirname "$0")"
 
 RUN="${RUN:-zero2}"
 HOURS="${HOURS:-100}"
 ITERS="${ITERS:-140}"
-GAMES="${GAMES:-12000}"
+GAMES="${GAMES:-5000}"
 WORKERS="${WORKERS:-8}"
-SIMS="${SIMS:-800}"
+SIMS="${SIMS:-3200}"
 
 LOGDIR="$HOME/.local/share/minihouse-zero/zero/$RUN"
 mkdir -p "$LOGDIR"
