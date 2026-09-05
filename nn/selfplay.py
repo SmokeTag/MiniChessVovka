@@ -152,15 +152,47 @@ def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies):
     return pending, result_white
 
 
-# How many games are left in this batch, shared by every worker in the pool. Installed by
-# `generate` through the Pool initializer -- a synchronized ctypes value cannot be pickled
-# through `map`, only inherited at process creation.
+# How many games are left in this batch, and how many have finished -- shared by every
+# worker in the pool. Installed by `generate` through the Pool initializer: a synchronized
+# ctypes value cannot be pickled through `map`, only inherited at process creation.
 _CLAIM = None
+_DONE = None
+_TOTAL = 0
+_STARTED = 0.0
+_EVERY = 0
+
+# Games between progress lines. An iteration is over an hour of silence otherwise -- the
+# only visible progress was the shard files growing on disk, which is not a thing anyone
+# should have to know to look at.
+PROGRESS_EVERY = 500
+
+# Written into a self-play directory once every game is on disk. See `generate`.
+COMPLETE = "COMPLETE"
 
 
-def _init_claim(counter):
-    global _CLAIM
-    _CLAIM = counter
+def _init_pool(claim, done, total, started, every):
+    global _CLAIM, _DONE, _TOTAL, _STARTED, _EVERY
+    _CLAIM, _DONE, _TOTAL, _STARTED, _EVERY = claim, done, total, started, every
+
+
+def _record_done():
+    """Count a finished game; every `_EVERY` of them, say where the batch is.
+
+    Whichever worker happens to land on the multiple prints it, so exactly one line
+    appears per milestone. The counter is read under its lock and printed outside it --
+    a worker holding the lock through an I/O call would stall the other seven.
+    """
+    if _DONE is None:
+        return
+    with _DONE.get_lock():
+        _DONE.value += 1
+        n = _DONE.value
+    if _EVERY and n % _EVERY == 0:
+        el = time.time() - _STARTED
+        rate = n / el if el else 0.0
+        left = (_TOTAL - n) / rate if rate else 0.0
+        print("    %5d/%d games  %.1f games/s  %.0f min in, ~%.0f min left"
+              % (n, _TOTAL, rate, el / 60.0, left / 60.0), flush=True)
 
 
 def _claim_game():
@@ -229,11 +261,13 @@ def _worker(task):
                     sharp["entropy"] += float(-(ps * np.log(ps)).sum())
                 sharp["uniform"] += float(np.log(max(1, rec["n_legal"])))
             wins["w" if res > 0 else "b" if res < 0 else "d"] += 1
+            _record_done()
     return {"worker": wid, "games": played, "records": written, "plies": plies,
             "wins": wins, "sharp": sharp, "seconds": time.time() - started}
 
 
-def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, seed, device):
+def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, seed, device,
+             progress_every=PROGRESS_EVERY):
     out_dir = paths.subdir("selfplay", name)
     # The even split only decides how many workers are worth starting -- each one then
     # claims games from a shared pile (`_claim_game`) rather than owning a slice, so a
@@ -245,7 +279,9 @@ def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, se
     started = time.time()
     ctx = mp.get_context("spawn")
     remaining = ctx.Value("i", games)
-    with ctx.Pool(len(tasks), initializer=_init_claim, initargs=(remaining,)) as pool:
+    finished = ctx.Value("i", 0)
+    with ctx.Pool(len(tasks), initializer=_init_pool,
+                  initargs=(remaining, finished, games, started, progress_every)) as pool:
         stats = pool.map(_worker, tasks)
 
     elapsed = time.time() - started
@@ -270,6 +306,14 @@ def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, se
     print("  search sharpness: max-prob %.3f, entropy %.2f of uniform %.2f (%.0f%%)"
           % (sharp["maxp"] / max(1, tot_recs), sharp["entropy"] / max(1, tot_recs),
              sharp["uniform"] / max(1, tot_recs), 100 * ratio))
+
+    # The marker is the difference between "this iteration's games are on disk" and
+    # "some of this iteration's games are on disk". Without it an interrupted self-play
+    # leaves a directory that a resume cannot tell from a finished one, and trains the
+    # next network on whatever fraction happened to be written. `load_records` reads
+    # *.jsonl, so the marker is invisible to it.
+    with open(os.path.join(out_dir, COMPLETE), "w") as fh:
+        fh.write("%d games, %d records, %.1fs\n" % (tot_games, tot_recs, elapsed))
 
     return {"dir": out_dir, "games": tot_games, "records": tot_recs,
             "seconds": elapsed, "wins": wins,
@@ -304,9 +348,12 @@ def main():
     ap.add_argument("--temp-plies", type=int, default=TEMP_PLIES)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--progress-every", type=int, default=PROGRESS_EVERY,
+                    help="games between progress lines; 0 silences them")
     args = ap.parse_args()
     generate(args.name, args.games, args.workers, args.checkpoint, args.sims,
-             args.batch, args.alpha, args.eps, args.temp_plies, args.seed, args.device)
+             args.batch, args.alpha, args.eps, args.temp_plies, args.seed, args.device,
+             progress_every=args.progress_every)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ Resumable: an iteration whose self-play directory and checkpoint both exist is s
 a killed run continues rather than restarting the night.
 """
 import argparse
+import glob
 import json
 import os
 import time
@@ -26,6 +27,12 @@ import numpy as np
 from nn import paths, selfplay
 
 STATUS = "status.json"
+
+# Touched by `stop_zero.sh` in the run directory; read at the top of every iteration.
+# A file rather than a signal because the answer to "stop" is "after this iteration",
+# which is minutes or hours away -- a signal has to be caught and remembered anyway,
+# and a file survives the run being restarted while you are deciding.
+STOP = "STOP"
 
 
 def _log_path(run):
@@ -192,11 +199,24 @@ def main():
     rng = np.random.default_rng(args.seed)
     root = paths.subdir("zero", args.run)
     started = time.time()
+    stop_flag = os.path.join(root, STOP)
+    if os.path.exists(stop_flag):        # a flag left over from a previous stop
+        os.remove(stop_flag)
     print("zero run %r -> %s" % (args.run, root), flush=True)
     print("  %d iterations x %d games @ %d sims, %d workers"
           % (args.iterations, args.games, args.sims, args.workers), flush=True)
 
     for i in range(args.iterations):
+        # The only safe place to stop is between iterations: the checkpoint is written,
+        # the history row appended, and no self-play directory is half full. `stop_zero.sh`
+        # drops the flag; the loop clears it so the next run does not stop immediately.
+        if os.path.exists(stop_flag):
+            os.remove(stop_flag)
+            print("\nstop requested -- iteration %d is complete and nothing is running.\n"
+                  "resume with the same command; it will pick up at iteration %d."
+                  % (i - 1, i), flush=True)
+            break
+
         if args.deadline_hours and (time.time() - started) / 3600.0 > args.deadline_hours:
             print("deadline reached; stopping before iteration %d" % i, flush=True)
             break
@@ -211,11 +231,21 @@ def main():
             print("  already done, skipping", flush=True)
             continue
 
+        # Reuse a self-play directory only if it says it finished. A directory that is
+        # merely non-empty may be the wreckage of an interrupted run, and training the
+        # next network on a fraction of an iteration is the kind of thing that costs a
+        # week before anyone notices.
         sp_dir = paths.subdir("selfplay", name, create=False)
-        if os.path.isdir(sp_dir) and os.listdir(sp_dir):
+        if os.path.exists(os.path.join(sp_dir, selfplay.COMPLETE)):
             print("  self-play already present, reusing", flush=True)
             sp = {"games": None, "records": None, "seconds": 0.0, "wins": None}
         else:
+            partial = sorted(glob.glob(os.path.join(sp_dir, "shard_*.jsonl")))
+            if partial:
+                print("  discarding %d partial shard(s) from an interrupted self-play"
+                      % len(partial), flush=True)
+                for f in partial:
+                    os.remove(f)
             sp = selfplay.generate(
                 name=name, games=args.games, workers=args.workers,
                 ckpt=prev, sims=args.sims, batch=args.batch,
