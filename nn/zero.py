@@ -178,6 +178,10 @@ def main():
     ap.add_argument("--games", type=int, default=2000)
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--sims", type=int, default=400)
+    ap.add_argument("--opening-plies", type=int, default=selfplay.OPENING_PLIES,
+                    help="self-play games start after 0..N uniformly random legal moves. "
+                         "0 reproduces the old behaviour, every game from the initial "
+                         "position -- which is what collapsed zero2's coverage")
     ap.add_argument("--batch", type=int, default=128)
     ap.add_argument("--window", type=int, default=4, help="replay window in iterations")
     ap.add_argument("--max-positions", type=int, default=400_000)
@@ -251,7 +255,7 @@ def main():
                 ckpt=prev, sims=args.sims, batch=args.batch,
                 alpha=selfplay.DIRICHLET_ALPHA, eps=selfplay.DIRICHLET_EPS,
                 temp_plies=selfplay.TEMP_PLIES, seed=args.seed + i * 104729,
-                device=args.device)
+                device=args.device, opening_plies=args.opening_plies)
 
         records = sample_records(_window(args.run, i, args.window), args.max_positions, rng)
         print("  training on window %s" % ", ".join(_window(args.run, i, args.window)), flush=True)

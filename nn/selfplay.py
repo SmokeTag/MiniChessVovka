@@ -61,6 +61,65 @@ DEFAULT_SIMS = 400
 DEFAULT_BATCH = 128
 PLY_LIMIT = 200
 
+# Every game starting from the initial position funnels a run into a handful of lines.
+# Measured on 5,000 games at 800 sims: ply 2 holds **60** distinct positions, 3,229 games
+# open with the same move, and past the temperature window distinct/records flatlines at
+# ~27% because all the variety is inherited from the opening and play is argmax after it.
+# A network that has fit that distribution has nothing left to learn from it, which is what
+# a plateau looks like -- and why more games, more simulations and more capacity all
+# measured null against zero2's.
+#
+# A short uniformly-random legal prefix is the standard remedy (KataGo, Leela). It needs no
+# outside knowledge and is the only lever here that widens coverage *independently of how
+# peaked the search is* -- raising eps or the temperature window cannot, because both
+# sample from a visit distribution whose max is already 0.78.
+OPENING_PLIES = 0
+
+
+def opening_state(rs, rng, max_plies, tries=50):
+    """A fresh game, after 0..max_plies uniformly random legal moves.
+
+    Drawn per game rather than fixed, so the true on-policy opening is still played about
+    `1/(max_plies+1)` of the time and the run keeps a foot in its own distribution.
+
+    Restarts the walk instead of backing up: a prefix that mates, stalemates or leaves one
+    reply is rare, and a fresh draw is cheaper than an undo path. `gs.ply` ends equal to
+    the number of moves played, so the encoder's progress plane and the repetition planes
+    stay truthful -- the position is reached by a real sequence, not injected.
+    """
+    if max_plies <= 0:
+        gs = rs.GameState()
+        gs.setup_initial_board()
+        gs.ply_limit = PLY_LIMIT
+        return gs
+    for _ in range(tries):
+        gs = rs.GameState()
+        gs.setup_initial_board()
+        gs.ply_limit = PLY_LIMIT
+        ok = True
+        for _ in range(int(rng.integers(0, max_plies + 1))):
+            legal = gs.get_all_legal_moves()
+            if not legal:
+                ok = False
+                break
+            if not gs.make_move(legal[int(rng.integers(len(legal)))], False):
+                ok = False
+                break
+            if gs.needs_promotion_choice:
+                piece = ["R", "N", "B"][int(rng.integers(3))]
+                # current_turn has already flipped, so "b" to move means White promoted.
+                gs.complete_promotion(piece if gs.current_turn == "b" else piece.lower())
+            gs.check_game_over()
+            if gs.checkmate or gs.stalemate or gs.is_draw:
+                ok = False
+                break
+        if ok and len(gs.get_all_legal_moves()) >= 2:
+            return gs
+    gs = rs.GameState()
+    gs.setup_initial_board()
+    gs.ply_limit = PLY_LIMIT
+    return gs
+
 
 def _apply_root_noise(tree, rng, alpha, eps):
     """Mix Dirichlet noise into the root's priors, in place, over the legal moves."""
@@ -83,17 +142,21 @@ def search_with_root_noise(searcher, gs, rng, sims, alpha, eps):
                            root_hook=lambda t: _apply_root_noise(t, rng, alpha, eps))
 
 
-def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies):
-    """One self-play game. Returns the records, with `z` filled in from the result."""
+def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
+              opening_plies=OPENING_PLIES):
+    """One self-play game. Returns the records, with `z` filled in from the result.
+
+    The random opening prefix, if any, produces **no records** -- there is no search behind
+    those moves and so no policy target. The positions after it are trained on normally and
+    the game result labels them like any other.
+    """
     from nn import mcts
 
     # One tree for the whole game: every move re-roots it onto the position played
     # rather than starting from an empty root.
     searcher = mcts.Searcher(evaluator, simulations=sims, batch=batch)
 
-    gs = rs.GameState()
-    gs.setup_initial_board()
-    gs.ply_limit = PLY_LIMIT
+    gs = opening_state(rs, rng, opening_plies)
 
     pending = []
     result_white = 0.0
@@ -220,7 +283,8 @@ def _claim_game():
 
 
 def _worker(task):
-    (wid, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed, device) = task
+    (wid, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed, device,
+     opening_plies) = task
     import torch
     import minichess_engine as rs
     from nn import mcts
@@ -248,7 +312,8 @@ def _worker(task):
     with open(shard, "w") as fh:
         while _claim_game():
             played += 1
-            recs, res = play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies)
+            recs, res = play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
+                                  opening_plies)
             for rec in recs:
                 fh.write(json.dumps(rec) + "\n")
             fh.flush()
@@ -267,13 +332,14 @@ def _worker(task):
 
 
 def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, seed, device,
-             progress_every=PROGRESS_EVERY):
+             progress_every=PROGRESS_EVERY, opening_plies=OPENING_PLIES):
     out_dir = paths.subdir("selfplay", name)
     # The even split only decides how many workers are worth starting -- each one then
     # claims games from a shared pile (`_claim_game`) rather than owning a slice, so a
     # fast worker absorbs a slow one's remainder instead of finishing early and idling.
     per = [games // workers + (1 if i < games % workers else 0) for i in range(workers)]
-    tasks = [(i, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed + i * 7919, device)
+    tasks = [(i, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed + i * 7919, device,
+              opening_plies)
              for i in range(workers) if per[i] > 0]
 
     started = time.time()
@@ -346,6 +412,9 @@ def main():
     ap.add_argument("--alpha", type=float, default=DIRICHLET_ALPHA)
     ap.add_argument("--eps", type=float, default=DIRICHLET_EPS)
     ap.add_argument("--temp-plies", type=int, default=TEMP_PLIES)
+    ap.add_argument("--opening-plies", type=int, default=OPENING_PLIES,
+                    help="play 0..N uniformly random legal moves before the game; "
+                         "0 keeps every game starting from the initial position")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--progress-every", type=int, default=PROGRESS_EVERY,
@@ -353,7 +422,7 @@ def main():
     args = ap.parse_args()
     generate(args.name, args.games, args.workers, args.checkpoint, args.sims,
              args.batch, args.alpha, args.eps, args.temp_plies, args.seed, args.device,
-             progress_every=args.progress_every)
+             progress_every=args.progress_every, opening_plies=args.opening_plies)
 
 
 if __name__ == "__main__":
