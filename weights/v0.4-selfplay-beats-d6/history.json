@@ -1,0 +1,55 @@
+{
+ "checkpoint_meta": {
+  "trained_on": "selfplay",
+  "positions": 1000000,
+  "value_scale": 1.0,
+  "epochs": 2,
+  "history": [
+   {
+    "epoch": 1,
+    "policy_loss": 1.0643762267608643,
+    "value_loss": 0.36387452654266356,
+    "entropy": 1.0580824309997559,
+    "value_mae": 0.41327722017669677
+   },
+   {
+    "epoch": 2,
+    "policy_loss": 1.0387360993728638,
+    "value_loss": 0.350062513048172,
+    "entropy": 1.0341428024215698,
+    "value_mae": 0.3985644914245606
+   }
+  ]
+ },
+ "config": {
+  "channels": 64,
+  "blocks": 6
+ },
+ "encoding": {
+  "planes": 24,
+  "action_planes": 61,
+  "action_space": 2196,
+  "board": 6
+ },
+ "zero_iteration": {
+  "iteration": 18,
+  "seconds": 5582.295946121216,
+  "selfplay": {
+   "games": 12000,
+   "records": 600756,
+   "seconds": 5281.990974903107,
+   "wins": {
+    "w": 3443,
+    "b": 3476,
+    "d": 5081
+   }
+  },
+  "train": {
+   "epoch": 2,
+   "policy_loss": 1.0387360993728638,
+   "value_loss": 0.350062513048172,
+   "entropy": 1.0341428024215698,
+   "value_mae": 0.3985644914245606
+  }
+ }
+}

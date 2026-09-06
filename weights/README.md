@@ -3,10 +3,18 @@
 Checkpoints worth being able to return to, tracked in git so they survive a retrain, a
 cleaned-up data directory, or a lost machine.
 
-| tag | what it is | val top-1 | vs random | vs depth-2 |
-| --- | --- | --- | --- | --- |
-| `v0.1-first-playable-net` | the first net a human played | 0.465 | 0.970 | ~0.08 |
-| `v0.2-bootstrap-150k` | end of phase 2 | 0.508 | 0.985 | 0.185 |
+| tag | what it is | val top-1 | vs random | vs depth-2 | vs depth-6, equal time |
+| --- | --- | --- | --- | --- | --- |
+| `v0.1-first-playable-net` | the first net a human played | 0.465 | 0.970 | ~0.08 | — |
+| `v0.2-bootstrap-150k` | end of phase 2 | 0.508 | 0.985 | 0.185 | — |
+| `v0.4-selfplay-beats-d6` | first pure-self-play net, and the first to clear the bar | n/a | 1.000 | 0.740 | **0.720** at 0.89x the clock |
+
+The teacher-trained nets are scored by held-out top-1 against depth-8 labels; a self-play
+net has no such label, so that column is empty for it on purpose rather than missing.
+
+`v0.3-mcts-equal-time` has no directory here: it tagged the v0.2 weights unchanged, and
+what it added was the search around them. `weights/v0.2-bootstrap-150k/best.pt` is what it
+plays.
 
 Each directory carries `best.pt`, the training `history.json`, a `MANIFEST.md` generated
 from the checkpoint's own metadata (so no number here is hand-typed), and `SHA256SUMS`.
