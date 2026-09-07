@@ -4,8 +4,9 @@ What has actually been measured about the self-play loop, what it settled, and w
 still open. `docs/ZERO.md` describes how the neural engine works; this describes how its
 settings were chosen and how to choose the next one.
 
-Everything here was measured on 2026-09-05/06 against run zero2's plateau. Raw artefacts
-live under `$MINIZERO_DATA/experiments/{sims_vs_games,zero3,capacity,equal_time}/`, one
+Measured on 2026-09-05/06 against run zero2's plateau, and on 2026-09-07 against run
+zero4's. Raw artefacts live under
+`$MINIZERO_DATA/experiments/{sims_vs_games,zero3,capacity,equal_time,zero4_eval}/`, one
 JSON per match.
 
 ## The one rule
@@ -39,9 +40,12 @@ Four independent demonstrations, the last of them extreme:
 | iteration 19 at 3200 sims | policy 1.0387 -> 1.0077 | **-43 Elo** |
 | zero3, 28 iterations | value MAE 0.3986 -> 0.3079 | +20 Elo |
 | 128x10 at 18 epochs vs 6 | value MAE 0.3296 -> 0.2310 (**-30%**) | **-28 Elo** |
+| zero4, 22 iterations | policy 1.124 -> 1.042 -> **1.072** | +2 +/- 11 Elo, flat throughout |
 
-The last row is the one to remember: a 30% better value head that plays 28 Elo worse.
-Anyone reading the curves alone would have shipped it.
+The fourth row is the one to remember: a 30% better value head that plays 28 Elo worse.
+Anyone reading the curves alone would have shipped it. The fifth is the same lesson run
+backwards -- zero4's loss improved for thirteen iterations and then decayed for eight, and
+the board could not tell the two halves apart.
 
 The refinement that makes this usable: loss is a fair *ordinal* guide **within one dataset
 and one procedure** -- it ranked the four capacity sizes correctly -- and is treacherous
@@ -187,6 +191,95 @@ the loop mints ~173k more per iteration, so the size question may reopen from th
 The architecture jump is worth +45; 28 iterations of self-play bootstrapping is worth +39.
 **They compound.** A from-scratch big network is not a shortcut past the loop.
 
+## Run zero4: 128x10 in the loop, and what it cost
+
+Measured 2026-09-07, after zero4 finished: 22 trained iterations (003-024; 000-002 are the
+seeded warm start and are byte-identical), 110,000 games, 11.03 hours, 128x10 at the
+settings above. Raw artefacts in `$MINIZERO_DATA/experiments/zero4_eval/`, one JSON per
+match; driver is `run_zero4_eval.sh`.
+
+**The run gained nothing.** Every checkpoint played 400 games against zero3/iter046:
+
+| | |
+| --- | --- |
+| iter003 (warm start, not trained by this run) | 0.507 |
+| iter024 (final) | 0.505 |
+| trend across all 22 | **+0.37 +/- 0.40 Elo/iteration** (t = 0.93) |
+| scatter across the ladder | sd 0.0171, **below** the 0.0250 binomial noise floor |
+
+and the direct version, iter024 against its own starting checkpoint over 1,000 games:
+**0.503, +2 +/- 11 Elo.** Twenty-two iterations of self-play moved the network by less
+than the training-seed noise floor.
+
+Nothing internal explains it. Policy entropy held at 1.06-1.11 (no collapse), colours came
+out 2004/2006 at iter024, draws ran ~20% so `--opening-plies 6` was working, and each
+iteration banked ~150k records. The loss did what this document keeps warning it does: it
+fell from 1.124 to 1.042 through iter016 and then **rose back to 1.072** by iter024, while
+strength did nothing in either direction.
+
+### At equal time it is a regression
+
+Decisive matches, each run alone so the clocks are trustworthy:
+
+| match | games | score | Elo | ms/move | needs | margin |
+| --- | --- | --- | --- | --- | --- | --- |
+| iter024 vs zero3/iter046 | 1000 | 0.495 | -3 +/- 11 | 1.40x | +34 | **-37** |
+| iter024 vs v0.4 (iter018) | 600 | 0.510 | +7 +/- 14 | 1.37x | +32 | -25 |
+| iter024 vs alpha-beta d4 | 400 | 0.635 | +96 +/- 18 | 0.81x | -21 | +118 |
+| iter024 vs alpha-beta d6 | 200 | 0.532 | +23 +/- 25 | **0.08x** | -- | -- |
+
+**And the conversion under-reads the penalty.** `70*log2(K)` is a threshold, not a
+measurement, so stage C ran the equal-time question directly -- hand the cheaper 64x6 more
+simulations until the two clocks meet:
+
+| | opponent sims | measured ms ratio | score | Elo |
+| --- | --- | --- | --- | --- |
+| iter024 vs zero3/iter046 | 600 | **0.97x** (matched) | 0.422 | **-54 +/- 14** |
+| iter024 vs zero3/iter046 | 800 | 0.74x (over-paid) | 0.412 | -62 +/- 14 |
+
+At a genuinely equal clock zero4's 128x10 is **~54 Elo below** zero3's 64x6. The conversion
+predicted -37, so it under-read by 17 Elo: **when a result matters, buy the clock match with
+`--opponent-sims` rather than converting.** `zero3/iter046 remains the strongest network the
+project has.`
+
+The one thing that did hold up is the bar the project actually set: iter024 beats alpha-beta
+depth 6 while spending **one twelfth** of depth 6's wall clock. That needs no conversion to
+read, and it is true of this whole family of networks, not of zero4 in particular.
+
+### The likely cause: `--window 4` starves a 3M-parameter network
+
+This is not zero2's plateau -- the opening funnel was fixed and the diversity numbers show
+it. What changed with the network size, and was never re-examined, is how much data an
+iteration trains on:
+
+| run | network | params | window contents | positions per parameter |
+| --- | --- | --- | --- | --- |
+| zero3 | 64x6 | 480,910 | ~690,000 | **1.44** |
+| zero4 | 128x10 | 3,009,614 | ~600,000 | **0.20** |
+
+The capacity ladder already named data volume as the binding constraint for large networks,
+and it named it at **1.2M** positions, where 5.6M-parameter 160x12 "can only memorise".
+zero4 ran a 3.0M-parameter network on **half** of that. `--window 4` has never been
+measured; it was inherited from zero1, where it was sized for a network a sixth as large.
+128x10 also generates games 2.6x slower in the loop (3.1 games/s against zero3's 8.2, so
+28.7 min an iteration against 11.3), which shrinks the window further per unit of wall
+clock -- the two effects compound.
+
+**In Elo per hour, which is the metric that matters for a loop:** zero3 returned 3.81. zero4
+returned 0.2, with an upper bound around 1.2. Whatever 128x10 is worth at equal time in a
+one-off match, inside the loop it has so far bought nothing and cost 2.6x.
+
+### What this implies for the next run
+
+- **Do not raise self-play simulations.** It would cut games per hour ~3x and so shrink the
+  window again, on the run whose window is the leading suspect. The 800-sim result stands
+  and this makes it stronger.
+- **Measure `--window` before anything else.** It is the cheapest untested knob and the only
+  one whose neglect has a mechanism behind it. `--window 8` at 128x10 restores roughly
+  zero3's positions-per-parameter; `--window 12` exceeds it.
+- **A from-scratch 128x10 would inherit this problem and pay ~500 Elo for the privilege.**
+  Fix the window first, on a warm start, where an iteration's gain is readable.
+
 ## Settled settings
 
 | knob | value | why |
@@ -195,8 +288,8 @@ The architecture jump is worth +45; 28 iterations of self-play bootstrapping is 
 | `--sims` (self-play) | 800 | 3200 costs ~40 Elo |
 | `--games` | 5000 | 12000 buys nothing; 2000 was below the noise floor in zero1 |
 | `--epochs` | 2 | 6 already overfits a 1.2M window |
-| network | 128x10 | best equal-time margin; 160x12 never clears the bar |
-| `--window` | 4 | unmeasured, inherited |
+| network | 64x6 **in the loop** | 128x10 wins a one-off match but returned nothing over 22 loop iterations and cost 2.6x; see zero4 above |
+| `--window` | 4 -- **suspect** | still unmeasured, and at 128x10 it leaves 0.20 positions per parameter. The prime suspect for zero4 |
 | eval | none in-loop | every checkpoint is saved; pick the best afterwards, since at +/-7 Elo the last is not reliably the best |
 
 ## Open questions
@@ -209,7 +302,8 @@ The architecture jump is worth +45; 28 iterations of self-play bootstrapping is 
   help, the 3200-sim regression was about game length, and better targets are free. If they
   still hurt, deeper targets are genuinely bad here and the question is closed.
   Needs a per-move sim budget and a per-record "train policy on this one" flag in
-  `play_game`. **This is the next experiment.**
+  `play_game`. Was next; `--window` displaced it, because zero4 gave that one a null result
+  to explain and this one still has none.
 
   Note what does *not* work, and why: giving one side more simulations than the other. It
   is one network playing both colours, so a deliberate strength gap makes `z` encode *which
@@ -219,5 +313,14 @@ The architecture jump is worth +45; 28 iterations of self-play bootstrapping is 
 - **1600 sims / 5000 games**, the missing middle of the sims curve.
 - **Depth 8 at equal time.** iter018 at 30,000 sims is level with depth-8 while spending
   0.36x its clock (8 games only). The matched-time match (~85,000 sims) has not been run.
-- **`--window`** has never been measured. It was 4 in zero1 and has not moved since.
-- **Data volume for large networks**, per the knee section.
+- **`--window` is now the top of the list, not the bottom.** It has never been measured, it
+  was sized in zero1 for a 64x6, and zero4 is the first run where its neglect has a
+  mechanism and a null result attached. **This is the next experiment**, ahead of playout
+  cap randomization: branch zero4 at iter024 by symlink (the `z2a` method), run a handful
+  of iterations at `--window 8` and `--window 12`, and play each against iter024. Cheap,
+  and it decides whether 128x10 is worth keeping at all.
+- **Data volume for large networks**, per the knee section -- zero4 turned this from a
+  footnote into the leading explanation for a whole run.
+- **Whether 128x10 belongs in the loop at all.** It is +45 Elo in a one-off match on fixed
+  data and 0 Elo over 22 iterations of generating its own. If `--window` does not explain
+  that, the answer is to go back to 64x6 and spend the 2.6x on iterations instead.
