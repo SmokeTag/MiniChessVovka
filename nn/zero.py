@@ -182,6 +182,10 @@ def main():
                     help="self-play games start after 0..N uniformly random legal moves. "
                          "0 reproduces the old behaviour, every game from the initial "
                          "position -- which is what collapsed zero2's coverage")
+    ap.add_argument("--channels", type=int, default=64,
+                    help="network width. Only read when an iteration trains from scratch; "
+                         "a warm start takes its shape from the checkpoint it loads")
+    ap.add_argument("--blocks", type=int, default=6, help="network depth")
     ap.add_argument("--batch", type=int, default=128)
     ap.add_argument("--window", type=int, default=4, help="replay window in iterations")
     ap.add_argument("--max-positions", type=int, default=400_000)
@@ -262,7 +266,8 @@ def main():
         _net, history = train_zero.run(
             records, ckpt, epochs=args.epochs, batch=args.train_batch, lr=args.lr,
             weight_decay=1e-4, value_weight=train_zero.VALUE_WEIGHT,
-            device=args.device, seed=args.seed + i, channels=64, blocks=6,
+            device=args.device, seed=args.seed + i,
+            channels=args.channels, blocks=args.blocks,
             init_from=prev, log=lambda s: print(s, flush=True))
 
         row = {"iteration": i, "seconds": time.time() - it_started,
