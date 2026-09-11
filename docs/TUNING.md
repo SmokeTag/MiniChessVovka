@@ -5,9 +5,9 @@ still open. `docs/ZERO.md` describes how the neural engine works; this describes
 settings were chosen and how to choose the next one.
 
 Measured on 2026-09-05/06 against run zero2's plateau, and on 2026-09-07 against run
-zero4's. Raw artefacts live under
-`$MINIZERO_DATA/experiments/{sims_vs_games,zero3,capacity,equal_time,zero4_eval}/`, one
-JSON per match.
+zero4's, and on 2026-09-10 against run zero5. Raw artefacts live under
+`$MINIZERO_DATA/experiments/{sims_vs_games,zero3,capacity,equal_time,zero4_eval,zero5_eval}/`,
+one JSON per match.
 
 ## The one rule
 
@@ -29,6 +29,47 @@ both are correct, because at 400 sims depth 6 was given ~19x the wall clock.
 Read costs from the match you are quoting, not from another one. Depth-6's cost was
 measured at 484, 249 and 158 ms/move in three different matches; alpha-beta's cost depends
 on the positions it is steered into.
+
+## Reading a run, iteration by iteration
+
+`run_zero5_eval.sh` + `nn/ladder.py` are the instrument that applies the rule above to
+every checkpoint a run wrote, rather than to whichever one it finished on. Written for
+zero5; `RUN=zeroN` points it at any run whose opponents still make sense.
+
+```bash
+MINIZERO_DATA=$(mktemp -d) SCALE=0.02 ./run_zero5_eval.sh all   # 1-min plumbing check
+./run_zero5_eval.sh a                    # every checkpoint x 4 rungs, 6 at a time
+./venv/bin/python -m nn.ladder --run zero5
+./run_zero5_eval.sh b                    # decisive matches on stage A's winner, run alone
+```
+
+Four things about it are decisions, not defaults:
+
+- **Four rungs, because a from-scratch run outgrows any single opponent.** zero4 started
+  warm and one opponent sufficed; zero5/iter000 reads 0.100 against zero4/iter024, which
+  is the bottom of the usable scale. `d2` carries the first iterations, `z4` carries the
+  last, and both are expected to be uninformative at the other end. Same argument as
+  `nn/evaluate.py`'s ladder. `random` is dropped: zero5/iter000 already scores 1.000.
+- **The primary rung is zero4/iter024, not zero3/iter046** — because zero5 and zero4 are
+  both 128x10, so at a matched simulation count they cost the same per move (measured
+  1.06x). The stated bar is answerable head-to-head **with no equal-time conversion**,
+  which zero4's own eval could not do. Alpha-beta **d4** turns out to be a second
+  clock-matched rung for free, at ~1.0x, and it sits outside the network family.
+- **Stage A runs parallel, so its clocks are contended and are not equal-time claims.**
+  Only its scores are read; stage B re-measures the winner alone.
+- **The ladder budget stays at 400 simulations** even for a run that self-played at 3200,
+  so the trajectory can be laid beside zero3, zero4 and the capacity ladder. Whether that
+  under-reads a deeply-trained network is stage D's separate question.
+
+`nn.ladder` fits Elo (not score — score compresses at the ends) against iteration and
+prints the slope, its *t*, and the check that convicted zero4: **the ladder's scatter
+against the binomial noise floor its game count implies.** It refuses to print a
+crossing date when |*t*| < 2, because dividing a noise-sized slope into the distance
+remaining always yields a number — zero4's flat tail "predicts" parity in three
+iterations. It also refuses to name a best checkpoint from a partial ladder. Two fits
+are shown, all-points and tail: a from-scratch curve is concave, so the all-points slope
+over-predicts, and a large disagreement means the run is still in its steep phase and
+neither line is a forecast.
 
 ## Training loss does not predict strength
 
@@ -280,12 +321,104 @@ one-off match, inside the loop it has so far bought nothing and cost 2.6x.
 - **A from-scratch 128x10 would inherit this problem and pay ~500 Elo for the privilege.**
   Fix the window first, on a warm start, where an iteration's gain is readable.
 
+## Run zero5: 128x10 from random weights at 3200 simulations
+
+Run against the measured grain on purpose -- 3200 self-play sims had been priced at ~-40
+Elo, a cold start at ~-500, and 128x10 in the loop at +2 over 22 iterations -- because none
+of those had been tested in this combination. The bar it was given: **beat zero4 within
+30-45 iterations.** It ran iter000-018 (5,000 games an iteration, window 4, 2 epochs, ~2.8 h
+an iteration) and was measured with `run_zero5_eval.sh` in full: 76 ladder matches and 12
+decisive ones. Raw artefacts in `$MINIZERO_DATA/experiments/zero5_eval/`.
+
+**It did not reach the bar, and stopped heading toward it at iter008.**
+
+### Fast, then flat
+
+Against zero4/iter024, the equal-clock rung, 400 games a point:
+
+| | iter000 | iter002 | iter004 | iter006 | iter008 | iter010-018 |
+| --- | --- | --- | --- | --- | --- | --- |
+| score | 0.075 | 0.265 | 0.343 | 0.366 | 0.422 | 0.417-0.474 |
+| Elo | -436 | -177 | -113 | -95 | -54 | pooled **-46** |
+
+The cold start was far cheaper than "~500 Elo" suggested: most of it came back in eight
+iterations, and the best checkpoint beats iter000 by **+364 +/- 18** over 1,000 games --
+against zero4's +2 +/- 11 for its whole run. Then every rung stops at once. From iter008:
+
+| rung | slope, Elo/iter | pooled | scatter vs noise floor |
+| --- | --- | --- | --- |
+| zero4/iter024 | +0.9 +/- 1.4 (t = 0.6) | 0.434, -46 | 0.0206 < 0.0248 |
+| zero3/iter046 | -0.4 +/- 1.6 | 0.398, -72 | 0.0223 < 0.0346 |
+| alpha-beta d4 | +0.6 +/- 1.7 | 0.607, +76 | 0.0232 < 0.0282 |
+| alpha-beta d2 | -0.6 +/- 2.3 | 0.778, +218 | 0.0221 < 0.0294 |
+
+No trend, and less spread than chance on all four -- zero4's signature, arrived at from
+the other direction. Ten iterations past iter008 bought nothing, and cost 25.8 hours of self-play.
+
+### The decisive matches
+
+On iter015, the ladder's peak, each run alone:
+
+| match | games | score | Elo | ms/move | needs | margin |
+| --- | --- | --- | --- | --- | --- | --- |
+| vs zero4/iter024 (**the bar**) | 1000 | 0.449 | **-36 +/- 11** | 1.04x | -- | -- |
+| vs zero3/iter046, clock matched (opp 600 sims) | 600 | 0.366 | **-96 +/- 15** | 1.00x | -- | -- |
+| vs zero3/iter046, same sims | 1000 | 0.434 | -46 +/- 11 | 1.46x | +38 | -84 |
+| vs v0.4 (iter018) | 600 | 0.451 | -34 +/- 14 | 1.42x | +35 | -70 |
+| vs its own iter000 | 1000 | 0.890 | +364 +/- 18 | 0.84x | -- | -- |
+| vs alpha-beta d4 | 400 | 0.631 | +93 +/- 18 | 0.81x | -21 | +115 |
+| vs alpha-beta d6 | 200 | 0.395 | -74 +/- 25 | **0.09x** | -- | -- |
+
+The first row needs no conversion -- both sides are 128x10 at 400 sims -- and it is the
+answer: **-36 Elo at an equal clock.** Against the record holder zero5 is ~40 Elo further
+back than zero4 was (-96 against -54). zero5 still beats depth 4 comfortably, but loses to
+depth 6 where zero4/iter024 read +23, both at about a twelfth of depth 6's clock.
+
+Two reading notes. iter015 is a **winner's-curse pick**: 0.474 on the ladder, 0.449 over
+1,000 games, and the plateau's checkpoints are statistically indistinguishable -- iter018
+is as good a choice. And `nn.ladder`'s all-points fit read "+17 Elo, already there" for a
+checkpoint that measured -49: a line through a curve that rose and then flattened sits
+above its recent points. The reader now says so instead.
+
+### The 400-sim ladder was not the wrong lens
+
+zero5 self-played at 3200 sims while every eval runs at 400, which could under-read a
+network shaped for a deeper tree. Stage D played the same pair at four budgets, both
+sides matched, 200 games each:
+
+| sims | 400 | 800 | 1600 | 3200 |
+| --- | --- | --- | --- | --- |
+| iter015 vs zero4/iter024 | 0.445 | 0.425 | 0.440 | 0.450 |
+
+Flat. The monotone 0.400 -> 0.475 of a 20-game probe beforehand was noise. **Evaluating at
+400 sims is sound even for a run trained at 3200**, and the 3200-sim budget bought nothing
+that shows up at play time.
+
+### What stopped it
+
+Not separable from this run, and both suspects have a number attached:
+
+- **The simulation budget.** 3200 self-play sims cost ~40 Elo in the sims experiment; the
+  plateau sits ~40 Elo below zero4, which is the same network trained at 800.
+- **The window.** ~0.28 positions per parameter -- more than zero4's 0.20 because 3200-sim
+  games are longer, but a fifth of zero3's 1.44.
+
+Run `z5a` (`run_z5a.sh`) takes the first one: zero5 branched at iter018 and continued at
+**800** sims, with games raised to 6,500 so that records per iteration -- and so the
+window -- stay at zero5's level. Only the simulation budget changes. If it climbs, 3200 was
+the ceiling; if it stays flat, the window is what is left.
+
+One oddity, not followed up: from iter005 on, zero5 loses ~45 of 200 games to **depth-2**
+alpha-beta, almost none of them drawn, while beating depth 4 at 0.61. A 2-ply search
+should not take a quarter of the games from a network that out-plays a 4-ply one; the
+likely candidate is a cheap drop tactic that 400 sims does not see and 2 plies always does.
+
 ## Settled settings
 
 | knob | value | why |
 | --- | --- | --- |
 | `--opening-plies` | 6 | the funnel, above |
-| `--sims` (self-play) | 800 | 3200 costs ~40 Elo |
+| `--sims` (self-play) | 800 | 3200 costs ~40 Elo; zero5 plateaued ~40 below zero4 at 3200 (`z5a` testing it) |
 | `--games` | 5000 | 12000 buys nothing; 2000 was below the noise floor in zero1 |
 | `--epochs` | 2 | 6 already overfits a 1.2M window |
 | network | 64x6 **in the loop** | 128x10 wins a one-off match but returned nothing over 22 loop iterations and cost 2.6x; see zero4 above |
@@ -310,6 +443,9 @@ one-off match, inside the loop it has so far bought nothing and cost 2.6x.
   side had more search* rather than *whether the position is good*, which breaks the value
   target; and the weak side's positions get *worse* policy targets, not better. The useful
   axis is cheap-moves/expensive-targets, not strong-opponent/weak-learner.
+- **`z5a`: was 3200 sims zero5's ceiling?** Running; see zero5 above. Judge it on iter022+,
+  once its window holds no 3200-sim games.
+- **Why zero5 loses a quarter of its games to depth 2** while beating depth 4. Unexplained.
 - **1600 sims / 5000 games**, the missing middle of the sims curve.
 - **Depth 8 at equal time.** iter018 at 30,000 sims is level with depth-8 while spending
   0.36x its clock (8 games only). The matched-time match (~85,000 sims) has not been run.
