@@ -11,25 +11,32 @@
 # COMPLETE marker and clears partial shards otherwise, so an interrupted run recovers --
 # but it recovers by throwing away the hour it was in the middle of. Waiting is cheaper.
 #
-#   ./stop_zero.sh                 flag zero2 to stop after this iteration
-#   ./stop_zero.sh zero3           ... a different run
-#   ./stop_zero.sh zero2 --wait    ... and block until it actually exits
-#   ./stop_zero.sh zero2 --cancel  changed your mind; clear the flag
-#   ./stop_zero.sh zero2 --now     SIGINT instead: gives up the current iteration
+#   ./stop_zero.sh                 flag the running run to stop after this iteration
+#   ./stop_zero.sh z5a             ... a named one
+#   ./stop_zero.sh z5a --wait      ... and block until it actually exits
+#   ./stop_zero.sh z5a --cancel    changed your mind; clear the flag
+#   ./stop_zero.sh z5a --now       SIGINT instead: gives up the current iteration
+#
+# Resume with ./run_zero.sh <run>.
 set -uo pipefail
 
-RUN="zero2"
+RUN=""
 MODE="flag"
 for arg in "$@"; do
   case "$arg" in
     --wait)   MODE="wait" ;;
     --cancel) MODE="cancel" ;;
     --now)    MODE="now" ;;
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \?//'; exit 0 ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *)  RUN="$arg" ;;
   esac
 done
+
+if [ -z "$RUN" ]; then   # the one that is running, if exactly one is
+  RUN="$(pgrep -af 'nn\.zero .*--run ' | sed -n 's/.*--run \([^ ]*\).*/\1/p' | sort -u)"
+  [ "$(echo "$RUN" | grep -c .)" = 1 ] || { echo "name a run: ${RUN:-none is running}" | tr '\n' ' ' >&2; echo >&2; exit 2; }
+fi
 
 ROOT="${MINIZERO_DATA:-$HOME/.local/share/minihouse-zero}/zero/$RUN"
 FLAG="$ROOT/STOP"

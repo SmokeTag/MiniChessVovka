@@ -5,7 +5,7 @@
     ./venv/bin/python -m nn.ladder --run zero5 --best   one bare iteration name, for scripts
     ./venv/bin/python -m nn.ladder --run zero5 --csv    the same rows, for a plot elsewhere
 
-Reads what `run_zero5_eval.sh` writes into
+Reads what `eval_zero.sh` writes into
 `$MINIZERO_DATA/experiments/<run>_eval/` and turns 40-odd JSON files into the three
 things a ladder is for.
 
@@ -168,7 +168,7 @@ def print_table(ladder, run="the subject"):
     extra = [(k, k, "") for k in sorted(ladder) if k not in dict((r[0], r) for r in RUNGS)]
     present += extra
     if not present:
-        print("no ladder results yet -- run ./run_zero5_eval.sh a")
+        print("no ladder results yet -- run ./eval_zero.sh %s a" % run)
         return present
 
     iters = sorted({i for rung in ladder.values() for i, _ in rung})
@@ -328,7 +328,7 @@ def main():
     ap.add_argument("--tail", type=int, default=6,
                     help="iterations in the tail window for the forecast fit (default 6)")
     ap.add_argument("--best", action="store_true",
-                    help="print one bare iteration name and exit; for run_zero5_eval.sh")
+                    help="print one bare iteration name and exit; for eval_zero.sh")
     ap.add_argument("--from", dest="start", type=int, default=None,
                     help="a branch's first own iteration: --best picks only from here on, "
                          "and the forecast fits only these. The inherited rows still print")

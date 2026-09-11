@@ -176,6 +176,17 @@ interpreters, and a stale `.so` is this project's worst failure mode.
 ./venv/bin/python -m nn.arena --opponent alphabeta --depth 2 --games 200
 ```
 
+The self-play runs are named, and each is a function in `zero_runs.conf` — a new run is a
+new function there, never a new script. Everything resumes; a run with `BRANCH` starts warm
+from another run's checkpoints by symlink.
+
+```bash
+./run_zero.sh                      # list the runs and how far each got
+./run_zero.sh z5a                  # start or resume one (HOURS=4 etc. to override a setting)
+./zero_status.sh ; ./stop_zero.sh  # watch / stop-after-this-iteration the running one
+./eval_zero.sh z5a all             # ladder every checkpoint, then decisive matches on the best
+```
+
 Three things that are not guessable from the code:
 
 - **Teacher records store the position, not its encoding** (FEN + `ply` + `reps`), so a

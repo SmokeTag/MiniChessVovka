@@ -32,15 +32,16 @@ on the positions it is steered into.
 
 ## Reading a run, iteration by iteration
 
-`run_zero5_eval.sh` + `nn/ladder.py` are the instrument that applies the rule above to
-every checkpoint a run wrote, rather than to whichever one it finished on. Written for
-zero5; `RUN=zeroN` points it at any run whose opponents still make sense.
+`eval_zero.sh` + `nn/ladder.py` are the instrument that applies the rule above to every
+checkpoint a run wrote, rather than to whichever one it finished on. Written for zero5
+(as `run_zero5_eval.sh`); it takes any run in `zero_runs.conf`, and a branch is measured
+from its first own iteration against the checkpoint it branched from.
 
 ```bash
-MINIZERO_DATA=$(mktemp -d) SCALE=0.02 ./run_zero5_eval.sh all   # 1-min plumbing check
-./run_zero5_eval.sh a                    # every checkpoint x 4 rungs, 6 at a time
-./venv/bin/python -m nn.ladder --run zero5
-./run_zero5_eval.sh b                    # decisive matches on stage A's winner, run alone
+./eval_zero.sh zero5 a                   # every checkpoint x 4 rungs, 6 at a time
+./eval_zero.sh zero5 ladder              # nn.ladder: the trajectory, the fits
+./eval_zero.sh zero5 b                   # decisive matches on stage A's winner, run alone
+./eval_zero.sh zero5 all                 # A, then B/C/D on the winner
 ```
 
 Four things about it are decisions, not defaults:
@@ -173,8 +174,8 @@ exactly one thing, 600 games each against iter018:
 - Mechanism candidate: at 3200 sims games run **49% longer** (68.6 vs 46.1 plies at the
   same game count), so `z` is a weaker label for early positions.
 
-Still unmeasured: 1600 sims / 5000 games, the middle of that curve. `run_sims_experiment.sh`
-runs it.
+Still unmeasured: 1600 sims / 5000 games, the middle of that curve. It was arm `z2c` of
+`run_sims_experiment.sh`, which never ran; the script is in git history.
 
 ## Network size
 
@@ -237,7 +238,7 @@ The architecture jump is worth +45; 28 iterations of self-play bootstrapping is 
 Measured 2026-09-07, after zero4 finished: 22 trained iterations (003-024; 000-002 are the
 seeded warm start and are byte-identical), 110,000 games, 11.03 hours, 128x10 at the
 settings above. Raw artefacts in `$MINIZERO_DATA/experiments/zero4_eval/`, one JSON per
-match; driver is `run_zero4_eval.sh`.
+match; driver was `run_zero4_eval.sh` (in git history).
 
 **The run gained nothing.** Every checkpoint played 400 games against zero3/iter046:
 
@@ -327,7 +328,7 @@ Run against the measured grain on purpose -- 3200 self-play sims had been priced
 Elo, a cold start at ~-500, and 128x10 in the loop at +2 over 22 iterations -- because none
 of those had been tested in this combination. The bar it was given: **beat zero4 within
 30-45 iterations.** It ran iter000-018 (5,000 games an iteration, window 4, 2 epochs, ~2.8 h
-an iteration) and was measured with `run_zero5_eval.sh` in full: 76 ladder matches and 12
+an iteration) and was measured with `eval_zero.sh` in full: 76 ladder matches and 12
 decisive ones. Raw artefacts in `$MINIZERO_DATA/experiments/zero5_eval/`.
 
 **It did not reach the bar, and stopped heading toward it at iter008.**
@@ -403,7 +404,7 @@ Not separable from this run, and both suspects have a number attached:
 - **The window.** ~0.28 positions per parameter -- more than zero4's 0.20 because 3200-sim
   games are longer, but a fifth of zero3's 1.44.
 
-Run `z5a` (`run_z5a.sh`) takes the first one: zero5 branched at iter018 and continued at
+Run `z5a` (`./run_zero.sh z5a`) takes the first one: zero5 branched at iter018 and continued at
 **800** sims, with games raised to 6,500 so that records per iteration -- and so the
 window -- stay at zero5's level. Only the simulation budget changes. If it climbs, 3200 was
 the ceiling; if it stays flat, the window is what is left.

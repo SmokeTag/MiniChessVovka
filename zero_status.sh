@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Where the overnight zero run got to.
-RUN="${1:-zero1}"
-D="$HOME/.local/share/minihouse-zero/zero/$RUN"
+# Where a zero run got to: its status, one line per iteration, the tail of its log.
+#   ./zero_status.sh            the running run
+#   ./zero_status.sh zero5      a named one
+RUN="${1:-$(pgrep -af 'nn\.zero .*--run ' | sed -n 's/.*--run \([^ ]*\).*/\1/p' | sort -u | head -1)}"
+[ -n "$RUN" ] || { echo "nothing is running -- name a run (./run_zero.sh lists them)" >&2; exit 2; }
+cd "$(dirname "$0")"
+D="${MINIZERO_DATA:-$HOME/.local/share/minihouse-zero}/zero/$RUN"
+[ -d "$D" ] || { echo "no run directory at $D" >&2; exit 1; }
 echo "== $RUN =="
 [ -f "$D/status.json" ] && cat "$D/status.json"
 echo "-- per-iteration --"
