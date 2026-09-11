@@ -20,8 +20,9 @@ its game count implies. zero4's ladder scattered by sd 0.0171 where 400 games im
 was measurement noise and the underlying series was flat. If a ladder's scatter does not
 clear its own noise floor, no amount of staring at the shape will help.
 
-**Three: when does it cross the bar.** The slope on the `z4` rung extrapolated to a score
-of 0.500. Read this as an order of magnitude and not a date, for a reason that is
+**Three: when does it cross the bar.** The slope on the bar's rung extrapolated to a score
+of 0.500. The bar is the network of the run's own size -- `z4` for a 128x10, `z3` for a
+64x6, `--primary`, which `eval_zero.sh` passes from the run's NET. Read this as an order of magnitude and not a date, for a reason that is
 structural rather than statistical: **a from-scratch learning curve is concave.** The
 early iterations climb fastest, so a line fitted through all of them over-predicts. Two
 fits are printed for that reason -- every point, and a tail window -- and the tail one is
@@ -46,16 +47,26 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from nn import paths
 
-# The rungs stage A writes, in the order they should be read: cheapest and most saturated
-# first, so the eye travels up the ladder as the run does. The label says what the rung is
-# for, because a bare "z3" does not.
-RUNGS = [
-    ("d2", "alpha-beta d2", "floor-breaker; expected to saturate"),
-    ("z3", "zero3/iter046", "the record holder, a 64x6 -- needs the clock conversion"),
-    ("d4", "alpha-beta d4", "~1.0x the clock, outside the network family"),
-    ("z4", "zero4/iter024", "THE BAR -- same 128x10, so equal time by construction"),
-]
-PRIMARY = "z4"
+# The two network rungs, named for their opponent. Which one is the bar depends on the run:
+# the one of its own size, since that one is equal time at the same --sims.
+NETS = {"z3": ("zero3/iter046", "64x6"), "z4": ("zero4/iter024", "128x10")}
+
+
+def rungs(primary):
+    """The rungs stage A writes, in the order they should be read.
+
+    Cheapest and most saturated first, so the eye travels up the ladder as the run does.
+    The label says what the rung is for, because a bare "z3" does not.
+    """
+    (cross,) = [k for k in NETS if k != primary]
+    return [
+        ("d2", "alpha-beta d2", "floor-breaker; expected to saturate"),
+        (cross, NETS[cross][0], "the other size, a %s -- needs the clock conversion"
+         % NETS[cross][1]),
+        ("d4", "alpha-beta d4", "outside the network family"),
+        (primary, NETS[primary][0], "THE BAR -- same %s, so equal time by construction"
+         % NETS[primary][1]),
+    ]
 
 
 def eval_dir(run, create=False):
@@ -163,9 +174,10 @@ def stdev(values):
     return math.sqrt(sum((v - m) ** 2 for v in values) / (n - 1))
 
 
-def print_table(ladder, run="the subject"):
-    present = [(k, label, why) for k, label, why in RUNGS if k in ladder]
-    extra = [(k, k, "") for k in sorted(ladder) if k not in dict((r[0], r) for r in RUNGS)]
+def print_table(ladder, primary, run="the subject"):
+    table = rungs(primary)
+    present = [(k, label, why) for k, label, why in table if k in ladder]
+    extra = [(k, k, "") for k in sorted(ladder) if k not in dict((r[0], r) for r in table)]
     present += extra
     if not present:
         print("no ladder results yet -- run ./eval_zero.sh %s a" % run)
@@ -197,7 +209,7 @@ def print_table(ladder, run="the subject"):
     return present
 
 
-def print_fits(ladder, present, tail, start=None):
+def print_fits(ladder, present, tail, primary, start=None):
     print()
     print("=== is it moving? ===")
     for key, label, _ in present:
@@ -228,7 +240,7 @@ def print_fits(ladder, present, tail, start=None):
                  else ("(scatter under the floor, but the trend is real)" if got < noise
                        else "")))
 
-    rows = ladder.get(PRIMARY) or []
+    rows = ladder.get(primary) or []
     if len(rows) < 3:
         return
     points = [(i, elo(r["score"], r["games"])) for i, r in rows]
@@ -238,7 +250,7 @@ def print_fits(ladder, present, tail, start=None):
     tail_points = [p for p in points if p[0] >= cut]
 
     print()
-    print("=== when does it cross the bar? (rung %s, score 0.500) ===" % PRIMARY)
+    print("=== when does it cross the bar? (rung %s, score 0.500) ===" % primary)
     for name, pts in (("all %d points" % len(points), points),
                       (("since branch, %d+" if start is not None else "tail, iter %d+") % cut,
                        tail_points)):
@@ -300,22 +312,22 @@ def print_stage(run, prefix, title, note=None):
         print("  %s" % note)
 
 
-def pick_best(run, ladder, require_complete=True, start=None):
+def pick_best(run, ladder, primary, require_complete=True, start=None):
     """The highest-scoring checkpoint on the primary rung.
 
     Refuses on a partial ladder by default. Crowning a peak from whichever iterations
     happened to be measured is not a weaker version of this answer, it is a different
     and wrong one -- and stage B is expensive enough that it should not be spent on it.
     """
-    rows = [(i, r) for i, r in (ladder.get(PRIMARY) or []) if start is None or i >= start]
+    rows = [(i, r) for i, r in (ladder.get(primary) or []) if start is None or i >= start]
     if not rows:
-        return None, "no %s rung yet -- run stage A" % PRIMARY
+        return None, "no %s rung yet -- run stage A" % primary
     have = {i for i, _ in rows}
     want = {i for i in checkpoint_iters(run) if start is None or i >= start}
     missing = sorted(want - have)
     if require_complete and missing:
         return None, ("%d checkpoint(s) unmeasured on the %s rung: %s"
-                      % (len(missing), PRIMARY,
+                      % (len(missing), primary,
                          ", ".join("iter%03d" % i for i in missing[:6])
                          + (" ..." if len(missing) > 6 else "")))
     best = max(rows, key=lambda kv: kv[1]["score"])
@@ -325,6 +337,9 @@ def pick_best(run, ladder, require_complete=True, start=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--run", default="zero5")
+    ap.add_argument("--primary", choices=sorted(NETS), default="z4",
+                    help="the bar's rung: the network of the run's size -- z4 (a 128x10, "
+                         "the default) or z3 (a 64x6). eval_zero.sh passes it from NET")
     ap.add_argument("--tail", type=int, default=6,
                     help="iterations in the tail window for the forecast fit (default 6)")
     ap.add_argument("--best", action="store_true",
@@ -340,7 +355,7 @@ def main():
     ladder = load_ladder(args.run)
 
     if args.best:
-        name, why = pick_best(args.run, ladder, require_complete=not args.any,
+        name, why = pick_best(args.run, ladder, args.primary, require_complete=not args.any,
                               start=args.start)
         if name is None:
             print(why, file=sys.stderr)
@@ -360,21 +375,23 @@ def main():
 
     print("=== %s ladder (%s) ===" % (args.run, eval_dir(args.run)))
     print()
-    present = print_table(ladder, args.run)
+    present = print_table(ladder, args.primary, args.run)
     if present:
-        print_fits(ladder, present, args.tail, args.start)
+        print_fits(ladder, present, args.tail, args.primary, args.start)
 
     print_stage(args.run, "best", "stage B: decisive matches (run alone -- these clocks are honest)")
-    print_stage(args.run, "equaltime", "stage C: equal time vs the record holder",
+    print_stage(args.run, "equaltime", "stage C: equal time across the two network sizes",
                 note="read the row whose clock ratio is nearest 1.00x; the others bracket it")
     print_stage(args.run, "sims", "stage D: the same pair at four simulation budgets",
                 note="a score climbing with the budget means the 400-sim ladder under-reads this run")
 
-    name, why = pick_best(args.run, ladder, require_complete=False, start=args.start)
+    name, why = pick_best(args.run, ladder, args.primary, require_complete=False,
+                          start=args.start)
     print()
     if name:
-        _, incomplete = pick_best(args.run, ladder, require_complete=True, start=args.start)
-        print("best on the %s rung: %s%s" % (PRIMARY, name,
+        _, incomplete = pick_best(args.run, ladder, args.primary, require_complete=True,
+                                  start=args.start)
+        print("best on the %s rung: %s%s" % (args.primary, name,
                                              ("  (provisional -- %s)" % incomplete) if incomplete else ""))
     else:
         print(why)

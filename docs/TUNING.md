@@ -55,7 +55,9 @@ Four things about it are decisions, not defaults:
   both 128x10, so at a matched simulation count they cost the same per move (measured
   1.06x). The stated bar is answerable head-to-head **with no equal-time conversion**,
   which zero4's own eval could not do. Alpha-beta **d4** turns out to be a second
-  clock-matched rung for free, at ~1.0x, and it sits outside the network family.
+  clock-matched rung for free, at ~1.0x, and it sits outside the network family. The
+  rule underneath is "the bar is the network of the run's size", so a 64x6 run (zero6)
+  is judged against zero3/iter046 and zero4 becomes its cross rung. See zero6 below.
 - **Stage A runs parallel, so its clocks are contended and are not equal-time claims.**
   Only its scores are read; stage B re-measures the winner alone.
 - **The ladder budget stays at 400 simulations** even for a run that self-played at 3200,
@@ -413,6 +415,29 @@ One oddity, not followed up: from iter005 on, zero5 loses ~45 of 200 games to **
 alpha-beta, almost none of them drawn, while beating depth 4 at 0.61. A 2-ply search
 should not take a quarter of the games from a network that out-plays a 4-ply one; the
 likely candidate is a cheap drop tactic that 400 sims does not see and 2 plies always does.
+
+## Run zero6: back to 64x6, from random weights
+
+Started 2026-09-11, after z5a's 30 iterations. The choice is about what an experiment costs,
+not a measurement. In the loop 128x10 plays ~3.1 games/s against 64x6's ~8.2, so every
+experiment at 128x10 takes 2.6x the wall clock, and neither zero4 (-54) nor zero5 (-96) beat
+zero3/iter046 at an equal clock. zero6 goes back to the cheap network so that tuning the
+*settings* is fast. A bigger network is a separate question for later, answered at equal time.
+
+zero6 also gives the project a clean baseline, which it did not have. Every 64x6 checkpoint
+in the loop descends from zero2's funnelled openings, because zero3 branched from
+zero2/iter018. zero6 runs the settled settings below from iteration 0, and it uses
+64x6 at window 4, which is zero3's 1.44 positions per parameter. **A settings experiment is a
+branch of it**: `BRANCH=zero6:N`, one setting changed, played head-to-head against the
+checkpoint it branched from.
+
+`./eval_zero.sh zero6 all` measures it against zero3/iter046 instead of zero4/iter024. Both
+are 64x6 at the same sims, so the bar rung is clock-matched without any conversion. The bar
+follows the run's `NET`, so a 64x6 branch of zero6 gets it too. The 128x10 moves to the
+cross rung, and stage C inverts: **the 64x6 subject** gets 500 and 600 sims against
+zero4/iter024 at 400. 600 is the clock match (~580 by the measured 1.45x), and 500 pays the
+subject less, so a win there is not bought with extra time. That is the equal-time question behind this whole run: does the small
+network, given the clock the big one spends, play better?
 
 ## Settled settings
 

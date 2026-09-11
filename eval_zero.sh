@@ -22,11 +22,13 @@
 #   SIMS    the ladder's simulation budget (400). Every measurement in the project was taken
 #           at 400, so a trajectory at another budget cannot be laid beside the others.
 #   BATCH   arena leaf batch (16)
-#   BAR     the rung the run is judged on (zero4/iter024, 128x10 -- clock-matched to a 128x10)
-#   RECORD  the record holder (zero3/iter046, a 64x6 -- needs stage C for an equal-time claim)
 #   FROM    first iteration to measure; START  what "own start" means in stage B.
 #           Both come from the run's BRANCH in zero_runs.conf: a branch is measured only
 #           from its first own iteration, against the checkpoint it branched from.
+#
+# The bar follows the run's NET: the network of its own size, so a match against it at the
+# same --sims is equal time by construction -- zero3/iter046 for a 64x6, zero4/iter024 for
+# anything else. The other size needs stage C for an equal-time claim.
 #
 # Results: $MINIZERO_DATA/experiments/<run>_eval/*.json, one per match, plus a .log.
 # Resumable at match granularity -- a match whose JSON exists is skipped, so re-running
@@ -37,7 +39,7 @@ cd "$(dirname "$0")"
 source ./zero_runs.conf
 
 case "${1:-}" in
-  ""|-h|--help) sed -n '2,33p' "$0" | sed 's/^# \?//'; exit 0 ;;
+  ""|-h|--help) sed -n '2,36p' "$0" | sed 's/^# \?//'; exit 0 ;;
 esac
 RUN="$1"; shift
 zero_load "$RUN" || exit 2
@@ -50,9 +52,16 @@ CKPTS="$Z/$RUN/checkpoints"
 PY="./venv/bin/python"
 
 SIMS=400 BATCH=16 SCALE=1
-BAR="$Z/zero4/checkpoints/iter024.pt"
-RECORD="$Z/zero3/checkpoints/iter046.pt"
 V04="weights/v0.4-selfplay-beats-d6/best.pt"
+# The two network rungs and which is the bar. Rungs are named for their opponent (z3, z4)
+# whatever their role, and the TAGs name stage B's files, so a 128x10 run's files keep the
+# names they had before a 64x6 could be the subject.
+Z3="$Z/zero3/checkpoints/iter046.pt" Z4="$Z/zero4/checkpoints/iter024.pt"
+if [ "$NET" = 64x6 ]; then
+  BAR="$Z3" BAR_RUNG=z3 BAR_TAG=zero3iter046 CROSS="$Z4" CROSS_RUNG=z4 CROSS_TAG=zero4iter024
+else
+  BAR="$Z4" BAR_RUNG=z4 BAR_TAG=zero4iter024 CROSS="$Z3" CROSS_RUNG=z3 CROSS_TAG=record_zero3iter046
+fi
 if [ -n "$BRANCH" ]; then
   AT="$((10#${BRANCH#*:}))"
   FROM="$((AT + 1))" START="$Z/${BRANCH%%:*}/checkpoints/iter$(printf %03d "$AT").pt"
@@ -63,7 +72,7 @@ fi
 POS=()
 for a in "$@"; do
   case "$a" in
-    SCALE=*|SIMS=*|BATCH=*|BAR=*|RECORD=*|FROM=*|START=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
+    SCALE=*|SIMS=*|BATCH=*|FROM=*|START=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
     *=*) echo "unknown setting '${a%%=*}' (see --help)" >&2; exit 2 ;;
     *)   POS+=("$a") ;;
   esac
@@ -100,19 +109,20 @@ iters() {  # every iterNNN.pt this run has written, in order
   ls "$CKPTS"/iter[0-9][0-9][0-9].pt 2>/dev/null | sed 's#.*/\(iter[0-9]*\)\.pt#\1#' | sort
 }
 
-ladder() { $PY -m nn.ladder --run "$RUN" ${FROM:+--from "$FROM"} "$@"; }
+ladder() { $PY -m nn.ladder --run "$RUN" --primary "$BAR_RUNG" ${FROM:+--from "$FROM"} "$@"; }
 
 # --- stage A: the trajectory ------------------------------------------------------------
 # Four rungs, because a from-scratch run outgrows any single opponent: d2 carries the first
-# iterations, z4 the last, and each is expected to be uninformative at the other end.
+# iterations, the bar the last, and each is expected to be uninformative at the other end.
 #
-#   z4  400g  the bar. Clock-matched to a 128x10 at the same --sims, so this score IS the
-#             equal-time answer, and it is the rung whose slope gets extrapolated.
-#   d4  300g  alpha-beta depth 4, ~1.0x a 128x10's clock at 400 sims: an equal-time rung
-#             outside the network family, so a blind spot the nets share cannot hide.
-#   z3  200g  continuity with the zero3/zero4 series. A 64x6, so read it as a position in
-#             that series, and use stage C when an equal-time answer has to be exact.
-#   d2  200g  the floor-breaker for the first iterations; expected to saturate.
+#   bar    400g  the network of the run's size -- z4 for a 128x10, z3 for a 64x6. Clock-matched
+#                at the same --sims, so this score IS the equal-time answer, and it is the
+#                rung whose slope gets extrapolated.
+#   d4     300g  alpha-beta depth 4, ~1.0x a 128x10's clock at 400 sims: a rung outside the
+#                network family, so a blind spot the nets share cannot hide.
+#   cross  200g  the other size, for continuity with the zero3/zero4 series. Its clock is not
+#                matched, so read it as a position in that series; stage C is the exact answer.
+#   d2     200g  the floor-breaker for the first iterations; expected to saturate.
 #
 # Run in PARALLEL, so the ms/move readings here are contended and are not equal-time
 # claims. Only the scores are read; stage B re-measures the winner alone.
@@ -123,9 +133,9 @@ stage_a() {
     local ck="$CKPTS/$it.pt"
     [ -n "$FROM" ] && [ "$((10#${it#iter}))" -lt "$FROM" ] && continue
     for spec in \
-        "z4:400:--opponent checkpoint --opponent-checkpoint $BAR" \
+        "$BAR_RUNG:400:--opponent checkpoint --opponent-checkpoint $BAR" \
         "d4:300:--opponent alphabeta --depth 4" \
-        "z3:200:--opponent checkpoint --opponent-checkpoint $RECORD" \
+        "$CROSS_RUNG:200:--opponent checkpoint --opponent-checkpoint $CROSS" \
         "d2:200:--opponent alphabeta --depth 2" ; do
       local rung="${spec%%:*}" rest="${spec#*:}"
       local games="${rest%%:*}" args="${rest#*:}"
@@ -140,7 +150,7 @@ stage_a() {
 }
 
 # --- picking the winner -----------------------------------------------------------------
-# The best checkpoint on the z4 rung. `nn.ladder --best` refuses if stage A has not covered
+# The best checkpoint on the bar's rung. `nn.ladder --best` refuses if stage A has not covered
 # every checkpoint -- a peak picked from a partial ladder is whichever iteration got measured.
 resolve_best() {
   local it="${1:-}"
@@ -157,10 +167,10 @@ stage_b() {
   local it; it="$(resolve_best "${1:-}")" || exit 1
   local ck="$CKPTS/$it.pt"
   echo "=== stage B: decisive matches for $it, run alone (clocks here are honest) ==="
-  match "best_${it}_vs_bar_zero4iter024" "$ck" --games "$(games 1000)" \
+  match "best_${it}_vs_bar_${BAR_TAG}" "$ck" --games "$(games 1000)" \
     --opponent checkpoint --opponent-checkpoint "$BAR"
-  match "best_${it}_vs_record_zero3iter046" "$ck" --games "$(games 1000)" \
-    --opponent checkpoint --opponent-checkpoint "$RECORD"
+  match "best_${it}_vs_${CROSS_TAG}" "$ck" --games "$(games 1000)" \
+    --opponent checkpoint --opponent-checkpoint "$CROSS"
   match "best_${it}_vs_v04" "$ck" --games "$(games 600)" \
     --opponent checkpoint --opponent-checkpoint "$V04"
   match "best_${it}_vs_own_start" "$ck" --games "$(games 1000)" \
@@ -170,18 +180,28 @@ stage_b() {
   echo "=== stage B done ($it) ==="
 }
 
-# --- stage C: equal time against the record holder ---------------------------------------
-# zero3/iter046 is a 64x6, ~1.45x cheaper a move than a 128x10, so a same-sims score
-# flatters the bigger net by ~37 Elo on the 70*log2(K) rule. zero4 learned not to trust
-# that arithmetic (predicted -37, measured -54), so buy the clock match instead.
+# --- stage C: equal time across the two network sizes -------------------------------------
+# A 64x6 is ~1.45x cheaper a move than a 128x10, so a same-sims score flatters the bigger
+# net by ~37 Elo on the 70*log2(K) rule. zero4 learned not to trust that arithmetic
+# (predicted -37, measured -54), so buy the clock match instead: the 64x6 side gets the
+# extra simulations -- the opponent when the run is a 128x10, the run itself when a 64x6.
 stage_c() {
   local it; it="$(resolve_best "${1:-}")" || exit 1
-  local ck="$CKPTS/$it.pt"
-  echo "=== stage C: equal time vs zero3/iter046 -- the 64x6 given more simulations ==="
-  for s in 600 800; do
-    match "equaltime_${it}_vs_record_opp${s}" "$ck" --games "$(games 600)" \
-      --opponent checkpoint --opponent-checkpoint "$RECORD" --opponent-sims "$s"
-  done
+  local ck="$CKPTS/$it.pt" base="$SIMS"
+  if [ "$NET" = 64x6 ]; then
+    # A 128x10 at 400 costs about a 64x6 at ~580: 600 is the match, 500 pays the run less.
+    echo "=== stage C: equal time vs zero4/iter024 -- $RUN's 64x6 given more simulations ==="
+    for s in 500 600; do
+      SIMS="$s" match "equaltime_${it}_vs_zero4iter024_sub${s}" "$ck" --games "$(games 600)" \
+        --opponent checkpoint --opponent-checkpoint "$CROSS" --opponent-sims "$base"
+    done
+  else
+    echo "=== stage C: equal time vs zero3/iter046 -- the 64x6 given more simulations ==="
+    for s in 600 800; do
+      match "equaltime_${it}_vs_record_opp${s}" "$ck" --games "$(games 600)" \
+        --opponent checkpoint --opponent-checkpoint "$CROSS" --opponent-sims "$s"
+    done
+  fi
   echo "    read the row whose measured ms ratio is nearest 1.00x; the others bracket it"
   echo "=== stage C done ($it) ==="
 }
