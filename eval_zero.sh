@@ -11,6 +11,7 @@
 #   ./eval_zero.sh z5a b               stage B on the best checkpoint stage A found
 #   ./eval_zero.sh z5a b iter024       ... on one you name instead
 #   ./eval_zero.sh z5a c | d           stages C and D, same winner rule
+#   ./eval_zero.sh z6a p               a branch against its parent at the same iteration
 #   ./eval_zero.sh z5a ladder          read the trajectory: nn.ladder, branch-aware
 #
 #   MINIZERO_DATA=$(mktemp -d) ./eval_zero.sh zero5 all SCALE=0.02    1-min plumbing check
@@ -39,7 +40,7 @@ cd "$(dirname "$0")"
 source ./zero_runs.conf
 
 case "${1:-}" in
-  ""|-h|--help) sed -n '2,36p' "$0" | sed 's/^# \?//'; exit 0 ;;
+  ""|-h|--help) sed -n '2,37p' "$0" | sed 's/^# \?//'; exit 0 ;;
 esac
 RUN="$1"; shift
 zero_load "$RUN" || exit 2
@@ -223,16 +224,40 @@ stage_d() {
   echo "=== stage D done ($it) ==="
 }
 
+# --- stage P: a branch against its parent, iteration for iteration --------------------------
+# What a setting bought is the branch against the parent's own continuation, not against the
+# checkpoint it branched from: the parent keeps moving (zero6 stepped ~+20 Elo at iter055
+# with nothing changed), and `vs_own_start` credits the setting with that too. Same number
+# of iterations on both sides, only the setting differs. The last iteration both have,
+# unless one is named; 1000 games, run alone.
+stage_p() {
+  [ -n "$BRANCH" ] || { echo "stage p is for a branch -- $RUN has no BRANCH" >&2; exit 1; }
+  local parent="${BRANCH%%:*}" it="${1:-}" c
+  if [ -z "$it" ]; then
+    for c in $(iters | sort -r); do
+      [ "$((10#${c#iter}))" -ge "$FROM" ] && [ -s "$Z/$parent/checkpoints/$c.pt" ] && { it="$c"; break; }
+    done
+  fi
+  [ -n "$it" ] || { echo "no own iteration of $RUN that $parent also has" >&2; exit 1; }
+  [ -s "$Z/$parent/checkpoints/$it.pt" ] || { echo "$parent has no $it" >&2; exit 1; }
+  echo "=== stage P: $RUN/$it vs $parent/$it -- same iterations, only the setting differs ==="
+  match "parent_${it}_vs_${parent}_${it}" "$CKPTS/$it.pt" --games "$(games 1000)" \
+    --opponent checkpoint --opponent-checkpoint "$Z/$parent/checkpoints/$it.pt"
+  echo "=== stage P done ($it) ==="
+}
+
 case "$STAGE" in
   a)      stage_a "${ARG:-6}" ;;
   b)      stage_b "$ARG" ;;
   c)      stage_c "$ARG" ;;
   d)      stage_d "$ARG" ;;
+  p)      stage_p "$ARG" ;;
   ladder) ladder ;;
   all)    stage_a "${ARG:-6}"
           it="$(resolve_best)" || exit 1
           echo; echo "### stage A's winner is $it -- running B, C, D against it"; echo
           stage_b "$it"; stage_c "$it"; stage_d "$it"
+          [ -n "$BRANCH" ] && stage_p
           echo; ladder ;;
-  *)      echo "unknown stage '$STAGE' -- a [jobs] | b|c|d [iterNNN] | all [jobs] | ladder" >&2; exit 2 ;;
+  *)      echo "unknown stage '$STAGE' -- a [jobs] | b|c|d|p [iterNNN] | all [jobs] | ladder" >&2; exit 2 ;;
 esac

@@ -485,6 +485,22 @@ A caution about the forecast. At iter039 the tail fit over iter020+ read +1.5 El
 tail window that starts on the bend of a concave curve is still fitting the bend, so a
 significant *t* there is not a forecast.
 
+**Then it stepped.** zero6 continued at the same settings to iter073, as the control for
+branches of iter053. iter055-073 pools higher than iter030-054 on three rungs:
+
+| rung | iter030-054 | iter055-073 |
+| --- | --- | --- |
+| zero3/iter046 | 0.455, -31 +/- 3 | 0.485, **-11 +/- 4** |
+| zero4/iter024 | 0.465, -25 +/- 5 | 0.490, -7 +/- 6 |
+| alpha-beta d4 | 0.642, +101 +/- 4 | 0.657, +113 +/- 5 |
+| alpha-beta d2 | 0.796, +236 +/- 6 | 0.790, +230 +/- 7 |
+
+Each stretch is flat inside itself (iter055-073 on the bar: +0.3 +/- 0.4 Elo/iter). No code
+or setting changed: the last commit under `nn/` predates the run. The cause is unexplained.
+What it settles is procedural. **Twenty-five flat iterations are not a ceiling**, so a
+branch that beats the checkpoint it started from may only be buying what the parent would
+have bought anyway.
+
 ### The decisive matches
 
 On iter053, the ladder's peak at 0.489, each run alone:
@@ -516,9 +532,10 @@ Stage D is flat again: iter053 against zero3/iter046 scored 0.497 / 0.468 / 0.47
 
 ### zero6 as the baseline
 
-The plateau is what makes zero6 useful as a control. A settings branch has to lift itself
-off a level known to about +/-6 Elo (-31, pooled over 25 iterations). With the numbers
-above, the noise a branch is judged against is:
+zero6 is the control, and after the step above it is used one way only. **A branch is
+played against zero6 at the same iteration** (`./eval_zero.sh <branch> p`, which `all` runs
+for any run with a `BRANCH`). It is not judged against its start, nor against a plateau
+level read earlier. The noise it is judged against:
 
 | measurement | resolution |
 | --- | --- |
@@ -528,10 +545,17 @@ above, the noise a branch is judged against is:
 | run-to-run (seed) noise, from the sims experiment | +/-7 |
 
 The plan as of 2026-09-12:
-- Continue zero6 to about iter070, as the control.
-- Branch settings experiments from **iter053**, the best-measured checkpoint.
-- Give each branch at least 20 iterations. With window 4, the first 4 still train on zero6's
-  data, so 16 of the 20 are the branch's own.
+- zero6 runs to iter073, which is 20 iterations past iter053.
+- Settings experiments branch from **iter053**, the best-measured checkpoint, and run to
+  iter073 as well, so every branch has a same-iteration control.
+- Each branch gets at least 20 iterations. With window 4, the first 4 still train partly on
+  zero6's data, so 16 of the 20 are the branch's own.
+- A setting that changes what an iteration costs (games, sims) is reported per hour as well
+  as per iteration.
+- A branch has to beat zero6 at the same iteration by about +25 before it counts. Anything
+  smaller needs a second seed.
+
+The first branch is `z6a`: `--window 8`, iter054-073.
 
 ## Settled settings
 
@@ -571,9 +595,9 @@ The plan as of 2026-09-12:
   0.36x its clock (8 games only). The matched-time match (~85,000 sims) has not been run.
 - **`--window` is now the top of the list, not the bottom.** It has never been measured, it
   was sized in zero1 for a 64x6, and zero4 is the first run where its neglect has a
-  mechanism and a null result attached. **This is the next experiment**, ahead of playout
-  cap randomization: branch zero6 (`BRANCH=zero6:53`) at `--window 8`, and play the branch
-  against zero6 itself.
+  mechanism and a null result attached. **Running as `z6a`**, ahead of playout cap
+  randomization: zero6 branched at iter053 and continued at `--window 8`, to be played
+  against zero6 at the same iteration.
 - **Data volume for large networks**, per the knee section -- zero4 turned this from a
   footnote into the leading explanation for a whole run.
 - **Whether 128x10 belongs in the loop at all.** Answered for now by zero6: at equal time the

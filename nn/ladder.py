@@ -384,6 +384,8 @@ def main():
                 note="read the row whose clock ratio is nearest 1.00x; the others bracket it")
     print_stage(args.run, "sims", "stage D: the same pair at four simulation budgets",
                 note="a score climbing with the budget means the 400-sim ladder under-reads this run")
+    print_stage(args.run, "parent", "stage P: the branch against its parent at the same iteration",
+                note="what the setting bought; about +25 before it counts (1000g +-11, seeds +-7)")
 
     name, why = pick_best(args.run, ladder, args.primary, require_complete=False,
                           start=args.start)
