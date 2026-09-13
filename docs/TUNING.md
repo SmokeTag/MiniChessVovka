@@ -5,8 +5,9 @@ still open. `docs/ZERO.md` describes how the neural engine works; this describes
 settings were chosen and how to choose the next one.
 
 Measured on 2026-09-05/06 against run zero2's plateau, and on 2026-09-07 against run
-zero4's, and on 2026-09-10 against run zero5. Raw artefacts live under
-`$MINIZERO_DATA/experiments/{sims_vs_games,zero3,capacity,equal_time,zero4_eval,zero5_eval}/`,
+zero4's, on 2026-09-10 against run zero5, and on 2026-09-12 against run zero6. Raw artefacts
+live under
+`$MINIZERO_DATA/experiments/{sims_vs_games,zero3,capacity,equal_time,zero4_eval,zero5_eval,zero6_eval}/`,
 one JSON per match.
 
 ## The one rule
@@ -411,6 +412,18 @@ Run `z5a` (`./run_zero.sh z5a`) takes the first one: zero5 branched at iter018 a
 window -- stay at zero5's level. Only the simulation budget changes. If it climbs, 3200 was
 the ceiling; if it stays flat, the window is what is left.
 
+**It climbed: 3200 was the ceiling.** z5a ran 30 iterations at ~40 min each, against zero5's
+~2.8 h. On the zero4/iter024 rung it went from iter018's -49 to -4 by iter024, and then held
+there, pooling -6 over iter024-029. Its best checkpoint, iter027, measured alone:
+
+- **+62 +/- 11** against its own start, zero5/iter018, over 1,000 games at 0.98x. Ten zero5
+  iterations at 3200 sims bought nothing; nine at 800 bought this.
+- **+1 +/- 11** against zero4/iter024 at 1.01x. That is parity with the bar, not a win.
+- **-51 +/- 14** against zero3/iter046 at a matched clock, where zero4 measured -54.
+
+Two separate 128x10 runs at 800 sims have now stopped at the same level, about 50 Elo below
+the 64x6 record at an equal clock.
+
 One oddity, not followed up: from iter005 on, zero5 loses ~45 of 200 games to **depth-2**
 alpha-beta, almost none of them drawn, while beating depth 4 at 0.61. A 2-ply search
 should not take a quarter of the games from a network that out-plays a 4-ply one; the
@@ -439,16 +452,97 @@ zero4/iter024 at 400. 600 is the clock match (~580 by the measured 1.45x), and 5
 subject less, so a win there is not bought with extra time. That is the equal-time question behind this whole run: does the small
 network, given the clock the big one spends, play better?
 
+It ran iter000-054, in 8.1 hours of self-play at ~8 minutes an iteration. One zero5
+iteration took 2.8 h. It was measured with `eval_zero.sh` in full: 220 ladder matches and
+12 decisive ones.
+
+**At equal time the small network beats the big one, and it gets within noise of the record
+without clearing it.**
+
+### Climb, then the same plateau
+
+Against zero3/iter046, the equal-clock bar, 400 games a point:
+
+| | iter000 | iter005 | iter010 | iter015 | iter020 | iter030-054 |
+| --- | --- | --- | --- | --- | --- | --- |
+| score | 0.074 | 0.296 | 0.365 | 0.404 | 0.439 | 0.455 |
+| Elo | -440 | -150 | -96 | -68 | -43 | pooled **-31** |
+
+The climb is over by about iter030. From there every rung stops:
+
+| rung | slope, Elo/iter | pooled | scatter vs noise floor |
+| --- | --- | --- | --- |
+| zero3/iter046 | -0.1 +/- 0.3 | 0.455, -31 | 0.0139 < 0.0250 |
+| zero4/iter024 | +0.5 +/- 0.4 | 0.465, -25 | 0.0197 < 0.0354 |
+| alpha-beta d4 | +0.3 +/- 0.4 | 0.642, +101 | 0.0176 < 0.0289 |
+| alpha-beta d2 | +0.4 +/- 0.4 | 0.796, +236 | 0.0132 < 0.0354 |
+
+There is no trend, and less spread than chance on all four rungs. That is the signature of
+zero4 and zero5, and 25 iterations of it bought nothing measurable.
+
+A caution about the forecast. At iter039 the tail fit over iter020+ read +1.5 Elo/iter
+(t = 4.3) and predicted the bar at about iter054. The 15 iterations after it are flat. A
+tail window that starts on the bend of a concave curve is still fitting the bend, so a
+significant *t* there is not a forecast.
+
+### The decisive matches
+
+On iter053, the ladder's peak at 0.489, each run alone:
+
+| match | games | score | Elo | ms/move |
+| --- | --- | --- | --- | --- |
+| vs zero3/iter046 (**the bar**) | 1000 | 0.487 | **-9 +/- 11** | 1.01x |
+| vs zero4/iter024, clock matched (subject 600 sims) | 600 | 0.539 | **+27 +/- 14** | 1.04x |
+| vs zero4/iter024, subject 500 sims | 600 | 0.532 | +22 +/- 14 | 0.88x |
+| vs zero4/iter024, same sims | 1000 | 0.500 | +0 +/- 11 | 0.72x |
+| vs v0.4 (iter018) | 600 | 0.505 | +3 +/- 14 | 0.99x |
+| vs its own iter000 | 1000 | 0.935 | +463 +/- 22 | 0.77x |
+| vs alpha-beta d4 | 400 | 0.661 | +116 +/- 18 | 0.60x |
+| vs alpha-beta d6 | 200 | 0.497 | -2 +/- 25 | **0.06x** |
+
+- **The bar: close, not cleared.** -9 +/- 11 is the nearest any run has come to
+  zero3/iter046 at an equal clock (zero4 -54, z5a -51, zero5 -96). But iter053 is a
+  winner's-curse pick from a flat ladder. Its neighbours read about -35, and the pooled
+  plateau is -31 +/- 6. Its true value is somewhere between those and -9.
+- **The premise holds.** Given the clock the 128x10 spends, the 64x6 wins by +27 +/- 14, and
+  by +22 even on 0.88x of that clock. This is consistent with the rest: zero4 and z5a are
+  each about 50 below zero3 at equal time, and zero6 is about 25 above zero4. zero6 got
+  there in 8 hours; the 128x10 took about 33 (zero5 plus z5a).
+- It is level with depth 6 while spending a sixteenth of its clock (zero5 -74, z5a -19).
+
+Stage D is flat again: iter053 against zero3/iter046 scored 0.497 / 0.468 / 0.477 / 0.460 at
+400 / 800 / 1600 / 3200 sims, both sides matched, 200 games each. Every one is within its
++/-0.035.
+
+### zero6 as the baseline
+
+The plateau is what makes zero6 useful as a control. A settings branch has to lift itself
+off a level known to about +/-6 Elo (-31, pooled over 25 iterations). With the numbers
+above, the noise a branch is judged against is:
+
+| measurement | resolution |
+| --- | --- |
+| one ladder point, 400 games | +/-22 |
+| ladder pooled over 10 iterations | +/-6 |
+| head-to-head, 1000 games | +/-11 |
+| run-to-run (seed) noise, from the sims experiment | +/-7 |
+
+The plan as of 2026-09-12:
+- Continue zero6 to about iter070, as the control.
+- Branch settings experiments from **iter053**, the best-measured checkpoint.
+- Give each branch at least 20 iterations. With window 4, the first 4 still train on zero6's
+  data, so 16 of the 20 are the branch's own.
+
 ## Settled settings
 
 | knob | value | why |
 | --- | --- | --- |
 | `--opening-plies` | 6 | the funnel, above |
-| `--sims` (self-play) | 800 | 3200 costs ~40 Elo; zero5 plateaued ~40 below zero4 at 3200 (`z5a` testing it) |
+| `--sims` (self-play) | 800 | 3200 costs ~40 Elo; zero5 plateaued at 3200, and z5a, the same run at 800, recovered +62 |
 | `--games` | 5000 | 12000 buys nothing; 2000 was below the noise floor in zero1 |
 | `--epochs` | 2 | 6 already overfits a 1.2M window |
-| network | 64x6 **in the loop** | 128x10 wins a one-off match but returned nothing over 22 loop iterations and cost 2.6x; see zero4 above |
-| `--window` | 4 -- **suspect** | still unmeasured, and at 128x10 it leaves 0.20 positions per parameter. The prime suspect for zero4 |
+| network | 64x6 **in the loop** | zero6 beats zero4/iter024 by +27 at equal time, in a quarter of the hours; see zero4 and zero6 above |
+| `--window` | 4 -- **suspect** | still unmeasured. At 128x10 it leaves 0.20 positions per parameter (the prime suspect for zero4); zero6 plateaued anyway at 1.44 |
 | eval | none in-loop | every checkpoint is saved; pick the best afterwards, since at +/-7 Elo the last is not reliably the best |
 
 ## Open questions
@@ -469,20 +563,19 @@ network, given the clock the big one spends, play better?
   side had more search* rather than *whether the position is good*, which breaks the value
   target; and the weak side's positions get *worse* policy targets, not better. The useful
   axis is cheap-moves/expensive-targets, not strong-opponent/weak-learner.
-- **`z5a`: was 3200 sims zero5's ceiling?** Running; see zero5 above. Judge it on iter022+,
-  once its window holds no 3200-sim games.
-- **Why zero5 loses a quarter of its games to depth 2** while beating depth 4. Unexplained.
+- **Why every network loses ~20% of its games to depth 2** while beating depth 4 and drawing
+  level with depth 6. zero5 (0.78), z5a (0.79) and zero6 (0.80) all show it, so it belongs to
+  the shared training setup or the arena, not to one run. Unexplained.
 - **1600 sims / 5000 games**, the missing middle of the sims curve.
 - **Depth 8 at equal time.** iter018 at 30,000 sims is level with depth-8 while spending
   0.36x its clock (8 games only). The matched-time match (~85,000 sims) has not been run.
 - **`--window` is now the top of the list, not the bottom.** It has never been measured, it
   was sized in zero1 for a 64x6, and zero4 is the first run where its neglect has a
   mechanism and a null result attached. **This is the next experiment**, ahead of playout
-  cap randomization: branch zero4 at iter024 by symlink (the `z2a` method), run a handful
-  of iterations at `--window 8` and `--window 12`, and play each against iter024. Cheap,
-  and it decides whether 128x10 is worth keeping at all.
+  cap randomization: branch zero6 (`BRANCH=zero6:53`) at `--window 8`, and play the branch
+  against zero6 itself.
 - **Data volume for large networks**, per the knee section -- zero4 turned this from a
   footnote into the leading explanation for a whole run.
-- **Whether 128x10 belongs in the loop at all.** It is +45 Elo in a one-off match on fixed
-  data and 0 Elo over 22 iterations of generating its own. If `--window` does not explain
-  that, the answer is to go back to 64x6 and spend the 2.6x on iterations instead.
+- **Whether 128x10 belongs in the loop at all.** Answered for now by zero6: at equal time the
+  64x6 wins (+27 +/- 14), after a quarter of the hours. Revisit only if a settings change
+  lifts the 64x6 plateau and the question of a bigger network comes up again.
