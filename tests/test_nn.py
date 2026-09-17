@@ -412,3 +412,67 @@ def test_the_network_score_is_white_relative_on_both_sides():
 
     assert (mirror(black_move[0]), mirror(black_move[1])) == (white_move[0], white_move[1]), (
         "the mirrored position was not answered with the mirrored move")
+
+
+# ---------------------------------------------------------------------------
+# Playout cap randomization: a cheap search leaves a value-only record, a full one leaves
+# the policy target, and the trainer averages the policy loss over the targets it has.
+
+def _tiny_game(full_sims, full_frac, seed=5):
+    from nn import mcts, selfplay
+    torch.manual_seed(seed)
+    net = MinihouseNet(channels=8, blocks=1)
+    ev = mcts.Evaluator(net, "cpu")
+    rng = np.random.default_rng(seed)
+    rs.set_search_knobs({"use_book": False})
+    recs, _res = selfplay.play_game(ev, rs, rng, sims=4, batch=4, alpha=0.3, eps=0.25,
+                                    temp_plies=4, opening_plies=0,
+                                    full_sims=full_sims, full_frac=full_frac)
+    return recs
+
+
+def test_playout_cap_writes_targets_only_from_full_searches():
+    recs = _tiny_game(full_sims=8, full_frac=0.5)
+    assert len(recs) > 10
+    with_target = [r for r in recs if r["visits"]]
+    value_only = [r for r in recs if not r["visits"]]
+    assert with_target and value_only, "half the moves should be full searches, half cheap"
+    assert all("z" in r and r["z"] in (-1.0, 0.0, 1.0) for r in recs), \
+        "every record, value-only included, is labelled by the game result"
+    for r in with_target:
+        gs = teacher.restore(r)
+        legal = set(rs.legal_action_indices(gs))
+        assert all(a in legal for a, _ in r["visits"])
+        assert abs(sum(p for _, p in r["visits"]) - 1.0) < 1e-6
+    for r in value_only:
+        teacher.restore(r)  # a value-only record still rebuilds its position
+
+    assert all(r["visits"] for r in _tiny_game(full_sims=0, full_frac=0.5)), \
+        "full_sims=0 is the plain loop: every move is a full search"
+    assert not any(r["visits"] for r in _tiny_game(full_sims=8, full_frac=0.0)), \
+        "full_frac=0 leaves no policy targets at all"
+
+
+def test_trainer_averages_policy_loss_over_the_targets_it_has():
+    from nn import train_zero
+    recs = _tiny_game(full_sims=8, full_frac=0.5)
+    n_pol = sum(1 for r in recs if r["visits"])
+    seen = []
+    with tempfile.TemporaryDirectory() as d:
+        _net, hist = train_zero.run(
+            recs, os.path.join(d, "t.pt"), epochs=1, batch=16, lr=1e-3, weight_decay=0.0,
+            value_weight=1.0, device="cpu", seed=0, channels=8, blocks=1, log=seen.append)
+    assert any("%d with a policy target" % n_pol in s for s in seen)
+    assert np.isfinite(hist[0]["policy_loss"]) and hist[0]["policy_loss"] > 0
+    # A masked log-softmax over ~20 legal moves is at most log(2196) per row; averaging
+    # over the value-only rows too would have pulled the number below what one target
+    # can produce, so it has to sit in the range of a real cross-entropy.
+    assert 0.5 < hist[0]["policy_loss"] < 8.0
+
+    only_value = _tiny_game(full_sims=8, full_frac=0.0)
+    with tempfile.TemporaryDirectory() as d:
+        _net, hist = train_zero.run(
+            only_value, os.path.join(d, "t.pt"), epochs=1, batch=16, lr=1e-3,
+            weight_decay=0.0, value_weight=1.0, device="cpu", seed=0, channels=8, blocks=1,
+            log=lambda s: None)
+    assert hist[0]["policy_loss"] == 0.0 and np.isfinite(hist[0]["value_loss"])

@@ -143,12 +143,19 @@ def search_with_root_noise(searcher, gs, rng, sims, alpha, eps):
 
 
 def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
-              opening_plies=OPENING_PLIES):
+              opening_plies=OPENING_PLIES, full_sims=0, full_frac=0.0):
     """One self-play game. Returns the records, with `z` filled in from the result.
 
     The random opening prefix, if any, produces **no records** -- there is no search behind
     those moves and so no policy target. The positions after it are trained on normally and
     the game result labels them like any other.
+
+    **Playout cap randomization** (Wu 2019): with `full_sims > 0`, each move is searched at
+    `full_sims` with probability `full_frac` and at `sims` otherwise. Only a full search
+    leaves a policy target; a cheap one leaves `visits` empty and the record trains the
+    value head alone from the game result. The game itself is played from whichever search
+    ran, so the positions the network sees are shaped by the cheap searches and the policy
+    it copies by the deep ones -- the two things a single `--sims` changes together.
     """
     from nn import mcts
 
@@ -176,7 +183,9 @@ def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
 
         fen = rs.to_fen(gs)
         turn = gs.current_turn
-        tree = search_with_root_noise(searcher, gs, rng, sims, alpha, eps)
+        full = full_sims <= 0 or rng.random() < full_frac
+        tree = search_with_root_noise(searcher, gs, rng, full_sims if full else sims,
+                                      alpha, eps)
 
         entries = tree.root_visits() if hasattr(tree, "root_visits") else tree.root_moves()
         if not entries:
@@ -189,7 +198,9 @@ def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
             counts = np.ones_like(counts)
 
         # The policy target is the visit distribution at temperature 1, always --
-        # temperature only ever affects which move gets *played*.
+        # temperature only ever affects which move gets *played*. A cheap search
+        # (playout cap randomization, above) writes no target at all: `visits` is empty
+        # and the trainer reads that as "value only".
         target = counts / counts.sum()
         pending.append({
             "fen": fen,
@@ -198,7 +209,7 @@ def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
             "ply_limit": int(gs.ply_limit),
             "reps": int(gs.repetition_count()),
             "visits": [[int(rs.move_to_action_index(gs, m)), float(p)]
-                       for m, p in zip(moves, target) if p > 0],
+                       for m, p in zip(moves, target) if p > 0] if full else [],
             "n_legal": len(legal_moves),
         })
 
@@ -284,7 +295,7 @@ def _claim_game():
 
 def _worker(task):
     (wid, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed, device,
-     opening_plies) = task
+     opening_plies, full_sims, full_frac) = task
     import torch
     import minichess_engine as rs
     from nn import mcts
@@ -301,7 +312,7 @@ def _worker(task):
     evaluator = mcts.Evaluator(net, device)
 
     shard = os.path.join(out_dir, "shard_%04d.jsonl" % wid)
-    written = plies = played = 0
+    written = plies = played = targets = 0
     wins = {"w": 0, "b": 0, "d": 0}
     # How decided the search was, summed over positions. Free: the visit distribution is
     # already computed for the policy target, and this is the one number that says
@@ -313,33 +324,38 @@ def _worker(task):
         while _claim_game():
             played += 1
             recs, res = play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
-                                  opening_plies)
+                                  opening_plies, full_sims, full_frac)
             for rec in recs:
                 fh.write(json.dumps(rec) + "\n")
             fh.flush()
             written += len(recs)
             plies += len(recs)
             for rec in recs:
+                # Sharpness is a property of the policy targets, so a value-only record
+                # (empty `visits`) counts for none of it.
                 ps = np.array([p for _, p in rec["visits"]], dtype=np.float64)
                 if ps.size:
+                    targets += 1
                     sharp["maxp"] += float(ps.max())
                     sharp["entropy"] += float(-(ps * np.log(ps)).sum())
-                sharp["uniform"] += float(np.log(max(1, rec["n_legal"])))
+                    sharp["uniform"] += float(np.log(max(1, rec["n_legal"])))
             wins["w" if res > 0 else "b" if res < 0 else "d"] += 1
             _record_done()
     return {"worker": wid, "games": played, "records": written, "plies": plies,
-            "wins": wins, "sharp": sharp, "seconds": time.time() - started}
+            "targets": targets, "wins": wins, "sharp": sharp,
+            "seconds": time.time() - started}
 
 
 def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, seed, device,
-             progress_every=PROGRESS_EVERY, opening_plies=OPENING_PLIES):
+             progress_every=PROGRESS_EVERY, opening_plies=OPENING_PLIES,
+             full_sims=0, full_frac=0.0):
     out_dir = paths.subdir("selfplay", name)
     # The even split only decides how many workers are worth starting -- each one then
     # claims games from a shared pile (`_claim_game`) rather than owning a slice, so a
     # fast worker absorbs a slow one's remainder instead of finishing early and idling.
     per = [games // workers + (1 if i < games % workers else 0) for i in range(workers)]
     tasks = [(i, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed + i * 7919, device,
-              opening_plies)
+              opening_plies, full_sims, full_frac)
              for i in range(workers) if per[i] > 0]
 
     started = time.time()
@@ -357,8 +373,14 @@ def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, se
     for s in stats:
         for k in wins:
             wins[k] += s["wins"][k]
+    tot_targets = sum(s["targets"] for s in stats)
     print("self-play %s: %d games, %d records in %.1fs (%.1f games/s, %.0f plies/s)"
           % (name, tot_games, tot_recs, elapsed, tot_games / elapsed, tot_recs / elapsed))
+    if full_sims > 0:
+        print("  playout cap: %d of %d records carry a policy target (%.0f%%, from %d-sim "
+              "searches; the rest are value-only from %d-sim ones)"
+              % (tot_targets, tot_recs, 100.0 * tot_targets / max(1, tot_recs),
+                 full_sims, sims))
     print("  W %d  B %d  draw %d   mean game %.1f plies"
           % (wins["w"], wins["b"], wins["d"], tot_recs / max(1, tot_games)))
 
@@ -370,8 +392,8 @@ def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, se
     sharp = {k: sum(s["sharp"][k] for s in stats) for k in ("maxp", "entropy", "uniform")}
     ratio = sharp["entropy"] / sharp["uniform"] if sharp["uniform"] else 0.0
     print("  search sharpness: max-prob %.3f, entropy %.2f of uniform %.2f (%.0f%%)"
-          % (sharp["maxp"] / max(1, tot_recs), sharp["entropy"] / max(1, tot_recs),
-             sharp["uniform"] / max(1, tot_recs), 100 * ratio))
+          % (sharp["maxp"] / max(1, tot_targets), sharp["entropy"] / max(1, tot_targets),
+             sharp["uniform"] / max(1, tot_targets), 100 * ratio))
 
     # The marker is the difference between "this iteration's games are on disk" and
     # "some of this iteration's games are on disk". Without it an interrupted self-play
@@ -382,7 +404,7 @@ def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, se
         fh.write("%d games, %d records, %.1fs\n" % (tot_games, tot_recs, elapsed))
 
     return {"dir": out_dir, "games": tot_games, "records": tot_recs,
-            "seconds": elapsed, "wins": wins,
+            "targets": tot_targets, "seconds": elapsed, "wins": wins,
             "max_prob": sharp["maxp"] / max(1, tot_recs), "entropy_ratio": ratio}
 
 
@@ -415,6 +437,12 @@ def main():
     ap.add_argument("--opening-plies", type=int, default=OPENING_PLIES,
                     help="play 0..N uniformly random legal moves before the game; "
                          "0 keeps every game starting from the initial position")
+    ap.add_argument("--full-sims", type=int, default=0,
+                    help="playout cap randomization: search this many sims on a fraction "
+                         "of the moves and record a policy target only from those; "
+                         "0 searches every move at --sims and records every target")
+    ap.add_argument("--full-frac", type=float, default=0.25,
+                    help="the fraction of moves that get the full search")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--progress-every", type=int, default=PROGRESS_EVERY,
@@ -422,7 +450,8 @@ def main():
     args = ap.parse_args()
     generate(args.name, args.games, args.workers, args.checkpoint, args.sims,
              args.batch, args.alpha, args.eps, args.temp_plies, args.seed, args.device,
-             progress_every=args.progress_every, opening_plies=args.opening_plies)
+             progress_every=args.progress_every, opening_plies=args.opening_plies,
+             full_sims=args.full_sims, full_frac=args.full_frac)
 
 
 if __name__ == "__main__":

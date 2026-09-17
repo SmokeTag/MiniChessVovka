@@ -106,7 +106,14 @@ def run(records, out_path, epochs, batch, lr, weight_decay, value_weight,
 
     x, pol_idx, pol_p, value, legal = encode_records(records)
     n = len(records)
-    log("  training on %d positions" % n)
+    # A record with no visits is value-only (playout cap randomization in nn/selfplay.py):
+    # it gets a zero policy target, which contributes nothing to the cross-entropy, and
+    # the policy loss is averaged over the records that do carry one so the value-only
+    # share does not read as a smaller loss.
+    has_pol = np.fromiter((len(p) > 0 for p in pol_idx), dtype=bool, count=n)
+    n_pol = int(has_pol.sum())
+    log("  training on %d positions%s"
+        % (n, "" if n_pol == n else ", %d with a policy target" % n_pol))
 
     if init_from:
         net, _ = load_checkpoint(init_from, device=device)
@@ -133,7 +140,7 @@ def run(records, out_path, epochs, batch, lr, weight_decay, value_weight,
 
     history = []
     for epoch in range(1, epochs + 1):
-        tot = {"p": 0.0, "v": 0.0, "ent": 0.0, "mae": 0.0, "n": 0}
+        tot = {"p": 0.0, "np": 0, "v": 0.0, "ent": 0.0, "mae": 0.0, "n": 0}
         for sel in _batches(n, batch, rng):
             idx = torch.from_numpy(sel).to(xt.device)
             xb = xt[idx] if resident else xt[idx].to(device, non_blocking=True)
@@ -143,8 +150,10 @@ def run(records, out_path, epochs, batch, lr, weight_decay, value_weight,
             logits, pred = net(xb)
             logp = masked_log_softmax(logits, mask)
             # Soft cross-entropy: the visit distribution is the label, so this is a
-            # sum over the support rather than a lookup at one index.
-            policy_loss = -(target * logp).sum(-1).mean()
+            # sum over the support rather than a lookup at one index. Averaged over
+            # the rows that have a label; a value-only row's target is all zeros.
+            kp = max(1, int(has_pol[sel].sum()))
+            policy_loss = -(target * logp).sum() / kp
             pred = pred.float().reshape(-1)
             value_loss = F.mse_loss(pred, vb)
             loss = policy_loss + value_weight * value_loss
@@ -158,14 +167,16 @@ def run(records, out_path, epochs, batch, lr, weight_decay, value_weight,
                 p = logp.exp()
                 ent = -(p * logp.clamp_min(-30)).sum(-1).mean()
             k = len(sel)
-            tot["p"] += policy_loss.item() * k
+            tot["p"] += policy_loss.item() * kp
+            tot["np"] += kp
             tot["v"] += value_loss.item() * k
             tot["ent"] += ent.item() * k
             tot["mae"] += (pred - vb).abs().sum().item()
             tot["n"] += k
 
         m = tot["n"]
-        row = {"epoch": epoch, "policy_loss": tot["p"] / m, "value_loss": tot["v"] / m,
+        row = {"epoch": epoch, "policy_loss": tot["p"] / max(1, tot["np"]),
+               "value_loss": tot["v"] / m,
                "entropy": tot["ent"] / m, "value_mae": tot["mae"] / m}
         history.append(row)
         log("  epoch %2d  policy %.4f  value %.4f  entropy %.3f  value_mae %.3f"
