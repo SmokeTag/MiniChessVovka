@@ -703,10 +703,16 @@ zero6's plateau was the learning rate, so the first thing tried on this one is a
   is exactly the confound in the 800-vs-3200 result above: if deep targets on 800-sim games
   help, the 3200-sim regression was about game length, and better targets are free. If they
   still hurt, deeper targets are genuinely bad here and the question is closed.
-  Needs a per-move sim budget and a per-record "train policy on this one" flag in
-  `play_game`. **Now the sharpest open question**, because 400 sims beat 800 (z6k) and the
-  three candidate reasons cannot be told apart without it: cheap games with deep targets
-  winning means the gain is game variety; losing means it is target softness.
+  **Implemented**: `--full-sims N --full-frac p` on `nn.zero` and `nn.selfplay`
+  (`FULLSIMS`/`FULLFRAC` in `zero_runs.conf`). A move is searched at `N` with probability
+  `p` and at `--sims` otherwise; only the full searches write `visits`, and a record with
+  empty `visits` trains the value head alone, with the policy loss averaged over the
+  records that have a target. **Now the sharpest open question**, because 400 and 200
+  sims beat 800 (z6k, z6n) and the candidate reasons cannot be told apart without it:
+  cheap games with deep targets winning means the gain is game variety; losing means it
+  is target softness. One confound to keep in mind: at `p = 0.25` an iteration writes a
+  quarter as many policy targets, so a null result is also consistent with "fewer
+  targets cost what deeper ones bought".
 
   Note what does *not* work, and why: giving one side more simulations than the other. It
   is one network playing both colours, so a deliberate strength gap makes `z` encode *which

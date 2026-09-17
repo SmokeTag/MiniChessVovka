@@ -30,8 +30,9 @@ if [ $# -eq 0 ] || [ "$1" = "--list" ]; then
     state="$done_n/$ITERS"
     pgrep -f "nn\.zero .*--run $r( |\$)" >/dev/null && state="$state *"
     printf '%-7s %-10s %s\n' "$r" "$state" "$DESC"
-    printf '%-18s %s, %s sims x %s games, seed %s%s\n' "" "$NET" "$SIMS" "$GAMES" "$SEED" \
-      "${BRANCH:+, branch of $BRANCH}"
+    printf '%-18s %s, %s sims%s x %s games, seed %s%s\n' "" "$NET" "$SIMS" \
+      "$([ "${FULLSIMS:-0}" -gt 0 ] && echo " (targets from $FULLSIMS on $FULLFRAC of moves)")" \
+      "$GAMES" "$SEED" "${BRANCH:+, branch of $BRANCH}"
   done
   echo; echo "(* = running now)"
   exit 0
@@ -58,6 +59,7 @@ CMD=(./venv/bin/python -u -m nn.zero --run "$RUN" --iterations "$ITERS" --games 
      --workers "$WORKERS" --sims "$SIMS" --opening-plies "$OP"
      --channels "${NET%x*}" --blocks "${NET#*x}" --batch "$BATCH" --window "$WINDOW"
      --max-positions "$MAXPOS" --epochs "$EPOCHS" --train-batch "$TRAIN_BATCH" --lr "$LR"
+     --full-sims "${FULLSIMS:-0}" --full-frac "${FULLFRAC:-0.25}"
      --eval-every "$EVAL_EVERY" --seed "$SEED" --deadline-hours "$HOURS" "${EXTRA[@]}")
 
 if [ "$DRY" = 1 ]; then

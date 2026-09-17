@@ -178,6 +178,12 @@ def main():
     ap.add_argument("--games", type=int, default=2000)
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--sims", type=int, default=400)
+    ap.add_argument("--full-sims", type=int, default=0,
+                    help="playout cap randomization: a --full-frac share of the moves is "
+                         "searched at this budget and only those record a policy target; "
+                         "the rest are searched at --sims and train the value head alone. "
+                         "0 (the default) searches every move at --sims")
+    ap.add_argument("--full-frac", type=float, default=0.25)
     ap.add_argument("--opening-plies", type=int, default=selfplay.OPENING_PLIES,
                     help="self-play games start after 0..N uniformly random legal moves. "
                          "0 reproduces the old behaviour, every game from the initial "
@@ -211,8 +217,11 @@ def main():
     if os.path.exists(stop_flag):        # a flag left over from a previous stop
         os.remove(stop_flag)
     print("zero run %r -> %s" % (args.run, root), flush=True)
-    print("  %d iterations x %d games @ %d sims, %d workers"
-          % (args.iterations, args.games, args.sims, args.workers), flush=True)
+    print("  %d iterations x %d games @ %d sims%s, %d workers"
+          % (args.iterations, args.games, args.sims,
+             " (%.0f%% of moves at %d, the only ones with a policy target)"
+             % (100 * args.full_frac, args.full_sims) if args.full_sims > 0 else "",
+             args.workers), flush=True)
 
     for i in range(args.iterations):
         # The only safe place to stop is between iterations: the checkpoint is written,
@@ -259,7 +268,8 @@ def main():
                 ckpt=prev, sims=args.sims, batch=args.batch,
                 alpha=selfplay.DIRICHLET_ALPHA, eps=selfplay.DIRICHLET_EPS,
                 temp_plies=selfplay.TEMP_PLIES, seed=args.seed + i * 104729,
-                device=args.device, opening_plies=args.opening_plies)
+                device=args.device, opening_plies=args.opening_plies,
+                full_sims=args.full_sims, full_frac=args.full_frac)
 
         records = sample_records(_window(args.run, i, args.window), args.max_positions, rng)
         print("  training on window %s" % ", ".join(_window(args.run, i, args.window)), flush=True)
@@ -271,7 +281,8 @@ def main():
             init_from=prev, log=lambda s: print(s, flush=True))
 
         row = {"iteration": i, "seconds": time.time() - it_started,
-               "selfplay": {k: sp.get(k) for k in ("games", "records", "seconds", "wins")},
+               "selfplay": {k: sp.get(k)
+                            for k in ("games", "records", "targets", "seconds", "wins")},
                "train": history[-1] if history else None,
                "checkpoint": ckpt}
 
