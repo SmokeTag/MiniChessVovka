@@ -15,7 +15,7 @@ Authorised as six runs, then extended to "many rounds"; the counter keeps going.
 | 09-17 02:57 -> 08:23 | **2** z6n | main line continued to iter165 at 200 sims, confirmed vs zero3/iter046 on fresh openings | **iter135 +83 +/- 11, iter165 +70 +/- 11: the record by a distance.** Flat from iter126 |
 | 09-17 08:30 -> | **3** z6o | lr 3e-5 from z6n:140 to iter165, control z6n | running |
 | 09-17 09:00 | | committed `cb24c54`; archived z6n/iter135 as `weights/v0.5-fewer-sims-beats-record`; opened worktree `../chess-pcr` on branch `playout-cap-randomization` | |
-| 09-17 09:00 -> 09:35 | code | playout cap randomization built on branch `playout-cap-randomization` (`--full-sims`, `--full-frac`; value-only records; tests pass, 53/53). Merges into main between runs, since a running self-play re-imports `nn/` from disk | |
+| 09-17 09:00 -> 09:07 | code | playout cap randomization built on branch `playout-cap-randomization` (`--full-sims`, `--full-frac`; value-only records; tests pass, 53/53). Merges into main between runs, since a running self-play re-imports `nn/` from disk | |
 
 Planned after run 3: **4** z6q = playout cap randomization (200 sims cheap, 800 on a
 quarter of the moves) from z6g:99 with z6n as control; **5** z6p = 100 sims, same control;
