@@ -13,11 +13,13 @@ Authorised as six runs, then extended to "many rounds"; the counter keeps going.
 | 09-16 23:41 -> 09-17 02:41 | **1** z6n | 200 self-play sims from z6g:99 to iter125, control z6k (400) | level or a little better: +8 +/- 11 head to head, +15 +/- 5 pooled on the bar, at 70% of the cost. 200 becomes the setting |
 | 09-17 02:42 -> 02:57 | check | z6n vs z6k at 800 sims a side | +1 +/- 11: nothing is tuned to a budget |
 | 09-17 02:57 -> 08:23 | **2** z6n | main line continued to iter165 at 200 sims, confirmed vs zero3/iter046 on fresh openings | **iter135 +83 +/- 11, iter165 +70 +/- 11: the record by a distance.** Flat from iter126 |
-| 09-17 08:30 -> | **3** z6o | lr 3e-5 from z6n:140 to iter165, control z6n | running |
+| 09-17 08:25 -> 11:32 | **3** z6o | lr 3e-5 from z6n:140 to iter165, control z6n | no: +12 +/- 11 head to head, +9 +/- 5 pooled on the bar, level elsewhere, still flat. The rate is not the lever any more |
 | 09-17 09:00 | | committed `cb24c54`; archived z6n/iter135 as `weights/v0.5-fewer-sims-beats-record`; opened worktree `../chess-pcr` on branch `playout-cap-randomization` | |
 | 09-17 09:00 -> 09:07 | code | playout cap randomization built on branch `playout-cap-randomization` (`--full-sims`, `--full-frac`; value-only records; tests pass, 53/53). Merges into main between runs, since a running self-play re-imports `nn/` from disk | |
 
-Planned after run 3: **4** z6q = playout cap randomization (200 sims cheap, 800 on a
-quarter of the moves) from z6g:99 with z6n as control; **5** z6p = 100 sims, same control;
+| 09-17 11:35 | | merged `playout-cap-randomization` into main; worktree removed | |
+| 09-17 11:36 -> | **4** z6q | playout cap: 200 sims, targets from 800 on 1/4 of moves, from z6g:99 to iter125, control z6n | running |
+
+Planned after run 4: **5** z6p = 100 sims from z6g:99, control z6n;
 **6** continue the winning line; then z3l (the record holder's own weights at the new
 recipe) or one from-random run at the final recipe.
