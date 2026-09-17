@@ -8,6 +8,7 @@ cleaned-up data directory, or a lost machine.
 | `v0.1-first-playable-net` | the first net a human played | 0.465 | 0.970 | ~0.08 | — |
 | `v0.2-bootstrap-150k` | end of phase 2 | 0.508 | 0.985 | 0.185 | — |
 | `v0.4-selfplay-beats-d6` | first pure-self-play net, and the first to clear the bar | n/a | 1.000 | 0.740 | **0.720** at 0.89x the clock |
+| `v0.5-fewer-sims-beats-record` | 64x6 at a quarter of the lr and 200 self-play sims; +83 over the previous best 64x6 at equal time | n/a | — | 0.840 | **0.620** at 0.06x the clock |
 
 The teacher-trained nets are scored by held-out top-1 against depth-8 labels; a self-play
 net has no such label, so that column is empty for it on purpose rather than missing.

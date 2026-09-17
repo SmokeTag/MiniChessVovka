@@ -17,6 +17,7 @@ Deeper notes live in `docs/`, and are worth loading before working in the area t
 | `docs/GUI.md` | the Pygame front end's invariants and the user-visible search settings |
 | `docs/SEARCH.md` | draws in the search, MultiPV/parallelism, `bench/`, and the accuracy harness |
 | `docs/TUNING.md` | what the zero loop's settings were measured to be, and the rules for choosing the next one |
+| `docs/JOURNAL.md` | a timestamped log of what the zero loop is doing right now, run by run |
 | `docs/ZERO.md` | the neural engine: dependencies, teacher data, the network, and the arena |
 | `docs/evaluation_strategy.md` | what the evaluation measures and why |
 

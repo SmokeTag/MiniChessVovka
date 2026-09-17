@@ -1,0 +1,21 @@
+# Journal
+
+A running, timestamped log of what the zero loop is doing and why, newest entry last. The
+measurements behind each line are in `docs/TUNING.md`; the run definitions are in
+`zero_runs.conf`. Runs are counted within a programme so it is clear how far it has got.
+
+## Programme 2 -- from the 400-sim result onward (2026-09-16)
+
+Authorised as six runs, then extended to "many rounds"; the counter keeps going.
+
+| when | run | what | result |
+| --- | --- | --- | --- |
+| 09-16 23:41 -> 09-17 02:41 | **1** z6n | 200 self-play sims from z6g:99 to iter125, control z6k (400) | level or a little better: +8 +/- 11 head to head, +15 +/- 5 pooled on the bar, at 70% of the cost. 200 becomes the setting |
+| 09-17 02:42 -> 02:57 | check | z6n vs z6k at 800 sims a side | +1 +/- 11: nothing is tuned to a budget |
+| 09-17 02:57 -> 08:23 | **2** z6n | main line continued to iter165 at 200 sims, confirmed vs zero3/iter046 on fresh openings | **iter135 +83 +/- 11, iter165 +70 +/- 11: the record by a distance.** Flat from iter126 |
+| 09-17 08:30 -> | **3** z6o | lr 3e-5 from z6n:140 to iter165, control z6n | running |
+| 09-17 09:00 | | committed `cb24c54`; archived z6n/iter135 as `weights/v0.5-fewer-sims-beats-record`; opened worktree `../chess-pcr` on branch `playout-cap-randomization` | |
+
+Planned after run 3: **4** z6p = 100 sims from z6g:99 with z6n as control; **5** continue the
+winning line; then playout cap randomization once its code is merged, and z3l (the record
+holder's own weights at the new recipe) or one from-random run at the final recipe.
