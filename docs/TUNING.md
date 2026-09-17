@@ -557,16 +557,141 @@ The plan as of 2026-09-12:
 
 The first branch is `z6a`: `--window 8`, iter054-073.
 
+### The branches, and what each one bought
+
+Every branch below is one setting changed, judged by stage P against its same-iteration
+control (1000 games, +/-11) and by the ladder pooled over its last ~20 iterations (+/-5 on
+the zero3 rung, +/-7 on zero4). The seed floor is +/-7, so a single branch needs about +25
+before it counts on its own.
+
+| run | change | from | control | stage P | pooled, zero3 rung | verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| z6a | `--window 8` | zero6:53 | zero6 | +7 (it073), -10 (it099) | level | **null** |
+| z6b | `--lr 5e-4` | zero6:73 | zero6 | +11 | +8 +/- 5 | small gain |
+| z6c | z6b, seed 7 | zero6:73 | zero6 | +3 | +10 +/- 5 | repeats z6b |
+| z6d | `--lr 1.25e-4` | zero6:73 | zero6 | +8 | **+13 +/- 5** (zero4: +28) | more than 5e-4 |
+| z6e | default lr, seed 7 | zero6:73 | zero6 | -10 | -3 +/- 5 | **control was fair** |
+| z6f | `--lr 3e-5` | zero6:73 | z6d | +6 | +2 +/- 5 | level: the dose has flattened |
+| z6g | z6d + `--window 8` | zero6:73 | z6d | +13 | -6 +/- 5 | level; both still rising |
+| z6m | main line: z6g to iter139 | z6g:99 | the record | see below | | **beat the record** |
+| z6h | `--sims 1600` | z6g:99 | z6m | -8 | -1 +/- 5 | null, at 2x the cost |
+| z6i | `--epochs 4` | z6g:99 | z6m | -7 | -11 +/- 5 | worse |
+| z6j | `--epochs 1` | z6g:99 | z6m | -2 | -3 +/- 5 | level, no time saved |
+| z6k | `--sims 400` | z6g:99 | z6m | **+39 +/- 11** | **+23 +/- 5** | **better, at 65% of the cost** |
+
+**The learning rate was the plateau.** The loop trains with a constant AdamW rate and no
+schedule, and zero2's "LR ruled out" was a loss sweep, which does not predict strength
+(above). Games do: 5e-4 bought about +10 on two seeds, 1.25e-4 bought +13, and 3e-5 bought
+the same as 1.25e-4. The replicated control (z6e, zero6's own settings on a second seed) is
+level with zero6, so the three gains are not one unlucky control. Every branch at the low
+rate was still rising at iter099 (about +0.7 Elo/iter on the bar), where zero6 had been
+flat for 45 iterations.
+
+**Window 8 is neutral at either rate.** z6a at 2e-3 and z6g at 1.25e-4 are both level with
+their controls. It costs a minute of training an iteration, and stays in the main line only
+as the tiebreak: z6g beat z6d head to head by +13, inside noise.
+
+**The main line beat the record.** z6m, z6g continued to iter139, was confirmed against
+zero3/iter046 on fresh openings (`--seed 7`; the arena's openings are fixed by the seed and
+both players are deterministic, so a rerun on the default seed replays the same games):
+
+| checkpoint | picked how | vs zero3/iter046, fresh openings | on the default openings |
+| --- | --- | --- | --- |
+| iter107 | ladder's best (winner's curse) | +34 +/- 11 | +29 +/- 11 |
+| iter139 | last (no selection) | **+26 +/- 11** | |
+
+It then flattened: iter107 is +3 over its start z6g/iter099, and the slope from iter100 is
++0.27 Elo/iter.
+
+**More of an update does not help; less does.** 1600 sims is level with 800 at twice the
+cost, so deeper targets did not pay under the old rate (3200, above) and do not pay under
+the new one. 4 epochs is worse; 1 epoch is level and saves no real time, since training is
+a small part of an iteration. The learning rate is the lever that mattered.
+
+### 400 simulations: better, and cheaper
+
+The user's call, against the intuition that more search makes better data. z6k is the
+main line at `--sims 400`, from z6g:99, run to iter125 like z6h-z6j, with z6m/iter125 as the
+same-iteration control. **It is the first stacked branch to clear +25 on its own:**
+
+| match | games | score | Elo |
+| --- | --- | --- | --- |
+| iter125 vs z6m/iter125, both at 400 sims | 1000 | 0.556 | **+39 +/- 11** |
+| iter125 vs z6m/iter125, both at **800** sims (the main line's own budget) | 1000 | 0.539 | +28 +/- 11 |
+| iter125 vs zero3/iter046, fresh openings (`--seed 7`) | 1000 | 0.572 | **+50 +/- 11** |
+
+The 800-sim rematch matters: a net trained at 400 could have been tuned to its own budget
+and lose when both sides search deeper. It still wins, so the gain is in the network. The
+ladder agrees, pooled over iter104-125 against z6m: +23 on zero3, +22 on zero4, +16 on d4,
+and **+24 on d2**, the first thing in the project to move the depth-2 rung. And it is still
+climbing at iter125 (+0.74 Elo/iter on the bar, +1.28 on d4), where z6m had flattened.
+
+An iteration takes 5.2 minutes against the main line's 8.0, so per hour the gap is wider
+still. But the comparison above is at equal iterations and equal games, so cost is not the
+cause of the edge.
+
+Why fewer sims trains better is not proven. What the self-play logs show, iter100-125:
+
+| self-play at | draws | plies | top move's visit share | policy entropy |
+| --- | --- | --- | --- | --- |
+| 800 sims (z6m) | 33.9% | 27.7 | 0.778 | 0.68 |
+| 400 sims (z6k) | 38.0% | 26.3 | 0.758 | 0.77 |
+
+The 400-sim targets are softer and the games a little more varied. The candidates, which
+400 sims changes together: softer targets carry more information per position than a
+near-one-hot verdict; a shallower search amplifies the net's own errors less, which is the
+same "smaller update" direction as the lr; and shallower play on both sides visits more
+positions, including the tactical ones depth 2 wins on. Playout cap randomization (open
+questions) is the experiment that separates them. It is the established direction
+elsewhere too: KataGo trains most moves on a small search, and Gumbel AlphaZero trains on
+very few simulations.
+
+### 200 simulations, and the main line at it
+
+z6n is 200 sims from the same branch point, judged against z6k at the same iteration:
+
+| measure | result |
+| --- | --- |
+| iter125 head to head, both at 400 sims, 1000 games | +8 +/- 11 |
+| iter125 head to head, both at **800** sims | +1 +/- 11 |
+| ladder pooled iter104-125, zero3 rung | +15 +/- 5 |
+| ladder, d4 | +16 +/- 7 |
+| ladder, zero4 and d2 | level |
+| minutes an iteration | 3.6 (z6k: 5.2, z6m: 8.0) |
+
+Level or a little better, at 70% of the cost, so 200 is the setting. **The self-play sims
+curve for 64x6 reads 3200 < 1600 = 800 < 400 <= 200**, with about +40 between 800 and 400
+and a smaller, noisier step to 200. 100 has not been run.
+
+z6n then continued in place to iter165 as the main line, and was confirmed against the
+record on fresh openings (`night/night3.sh`, `--seed 7`):
+
+| checkpoint | picked how | vs zero3/iter046, fresh | on the default openings |
+| --- | --- | --- | --- |
+| iter135 | ladder's best | **+83 +/- 11** | +79 +/- 11 |
+| iter165 | last (no selection) | **+70 +/- 11** | |
+
+iter135 also beat zero4/iter024 by +88 at 0.71x of its clock, depth 4 by +166 at 0.64x, and
+depth 6 by +85 +/- 24 at 0.06x. **z6n/iter135 is the project's best network as of
+2026-09-17.** Two weeks earlier the best 64x6 was about -30 to the record and every 128x10
+was further behind.
+
+And then it flattened. Over iter126-165 the bar rung reads -0.35 +/- 0.13 Elo/iter, and the
+other three rungs are level, so the line has plateaued at about +75. The lever that lifted
+zero6's plateau was the learning rate, so the first thing tried on this one is a drop to
+3e-5 (`z6o`, from z6n:140, with z6n/iter141-165 as the control).
+
 ## Settled settings
 
 | knob | value | why |
 | --- | --- | --- |
 | `--opening-plies` | 6 | the funnel, above |
-| `--sims` (self-play) | 800 | 3200 costs ~40 Elo; zero5 plateaued at 3200, and z5a, the same run at 800, recovered +62 |
+| `--sims` (self-play) | **200** | 400 beat 800 by +39 at equal iterations (z6k); 200 is level or better than 400 at 70% of its cost (z6n); 1600 is level with 800 at 2x (z6h); 3200 cost ~40 Elo. 100 is untested |
+| `--lr` | **1.25e-4** | constant, no schedule. 2e-3 was the plateau: 5e-4 +10, 1.25e-4 +13, 3e-5 no better (z6b-z6f) |
 | `--games` | 5000 | 12000 buys nothing; 2000 was below the noise floor in zero1 |
-| `--epochs` | 2 | 6 already overfits a 1.2M window |
+| `--epochs` | 2 | 6 already overfits a 1.2M window; at the low lr, 4 is worse and 1 is level (z6i, z6j) |
 | network | 64x6 **in the loop** | zero6 beats zero4/iter024 by +27 at equal time, in a quarter of the hours; see zero4 and zero6 above |
-| `--window` | 4 -- **suspect** | still unmeasured. At 128x10 it leaves 0.20 positions per parameter (the prime suspect for zero4); zero6 plateaued anyway at 1.44 |
+| `--window` | 8, but neutral | level with 4 at both learning rates (z6a, z6g); kept in the main line on a head-to-head tiebreak. Needs `MAXPOS=2000000` or the cap subsamples it back to 4 |
 | eval | none in-loop | every checkpoint is saved; pick the best afterwards, since at +/-7 Elo the last is not reliably the best |
 
 ## Open questions
@@ -579,8 +704,9 @@ The first branch is `z6a`: `--window 8`, iter054-073.
   help, the 3200-sim regression was about game length, and better targets are free. If they
   still hurt, deeper targets are genuinely bad here and the question is closed.
   Needs a per-move sim budget and a per-record "train policy on this one" flag in
-  `play_game`. Was next; `--window` displaced it, because zero4 gave that one a null result
-  to explain and this one still has none.
+  `play_game`. **Now the sharpest open question**, because 400 sims beat 800 (z6k) and the
+  three candidate reasons cannot be told apart without it: cheap games with deep targets
+  winning means the gain is game variety; losing means it is target softness.
 
   Note what does *not* work, and why: giving one side more simulations than the other. It
   is one network playing both colours, so a deliberate strength gap makes `z` encode *which
@@ -589,15 +715,15 @@ The first branch is `z6a`: `--window 8`, iter054-073.
   axis is cheap-moves/expensive-targets, not strong-opponent/weak-learner.
 - **Why every network loses ~20% of its games to depth 2** while beating depth 4 and drawing
   level with depth 6. zero5 (0.78), z5a (0.79) and zero6 (0.80) all show it, so it belongs to
-  the shared training setup or the arena, not to one run. Unexplained.
-- **1600 sims / 5000 games**, the missing middle of the sims curve.
+  the shared training setup or the arena, not to one run. z6k, the 400-sim branch, is the first to
+  move it (+24 pooled over z6m), which points at self-play never visiting the tactical
+  positions depth 2 wins on. Still unexplained.
+- **The low end of the sims curve.** 3200 < 1600 = 800 < 400 <= 200 (z6h, z6k, z6n). 100 has not been run; the step 400 -> 200 was smaller than 800 -> 400, so it may be near the turn.
+- **A learning-rate schedule.** The rate is constant; every gain so far came from lowering it once. A decay, or a warm restart when a line flattens, is untested.
 - **Depth 8 at equal time.** iter018 at 30,000 sims is level with depth-8 while spending
   0.36x its clock (8 games only). The matched-time match (~85,000 sims) has not been run.
-- **`--window` is now the top of the list, not the bottom.** It has never been measured, it
-  was sized in zero1 for a 64x6, and zero4 is the first run where its neglect has a
-  mechanism and a null result attached. **Running as `z6a`**, ahead of playout cap
-  randomization: zero6 branched at iter053 and continued at `--window 8`, to be played
-  against zero6 at the same iteration.
+- **`--window` is answered for 64x6**: neutral at 4 vs 8 (z6a, z6g). Whether it starves a
+  128x10 (zero4's suspect) is still open, and only matters if a big network comes back.
 - **Data volume for large networks**, per the knee section -- zero4 turned this from a
   footnote into the leading explanation for a whole run.
 - **Whether 128x10 belongs in the loop at all.** Answered for now by zero6: at equal time the
