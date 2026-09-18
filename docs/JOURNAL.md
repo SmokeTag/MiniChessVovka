@@ -18,7 +18,8 @@ Authorised as six runs, then extended to "many rounds"; the counter keeps going.
 | 09-17 09:00 -> 09:07 | code | playout cap randomization built on branch `playout-cap-randomization` (`--full-sims`, `--full-frac`; value-only records; tests pass, 53/53). Merges into main between runs, since a running self-play re-imports `nn/` from disk | |
 
 | 09-17 11:35 | | merged `playout-cap-randomization` into main; worktree removed | |
-| 09-17 11:36 -> | **4** z6q | playout cap: 200 sims, targets from 800 on 1/4 of moves, from z6g:99 to iter125, control z6n | running |
+| 09-17 11:36 -> | **4** z6q | playout cap: 200 sims, targets from 800 on 1/4 of moves, from z6g:99 to iter125, control z6n | reached iter115, then the machine was rebooted; idle until 09-18 |
+| 09-18 19:52 -> | **4** z6q | resumed from iter116 | running |
 
 Planned after run 4: **5** z6p = 100 sims from z6g:99, control z6n;
 **6** continue the winning line; then z3l (the record holder's own weights at the new
