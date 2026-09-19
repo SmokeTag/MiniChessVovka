@@ -681,6 +681,41 @@ other three rungs are level, so the line has plateaued at about +75. The lever t
 zero6's plateau was the learning rate, so the first thing tried on this one is a drop to
 3e-5 (`z6o`, from z6n:140, with z6n/iter141-165 as the control).
 
+It did not lift it. z6o is +12 +/- 11 over z6n at iter165 and +9 +/- 5 pooled on the bar,
+level on the other rungs, and flat itself. Together with z6f, **below 1.25e-4 the learning
+rate buys nothing**, on a rising line or a flat one.
+
+### Playout cap randomization: depth hurts the targets, not the games
+
+400 and 200 sims changed two things together: the games self-play plays, and the policy
+targets it writes. z6q separates them. It plays at 200 sims like z6n, but a quarter of the
+moves get an 800-sim search, and only those write a policy target; the rest train the value
+head alone. Same branch point and seed as z6n, which is the control:
+
+| measure | z6q vs z6n |
+| --- | --- |
+| iter125 head to head, 1000 games | **-15 +/- 11** |
+| pooled iter104-125, zero3 rung | -15 +/- 5 |
+| d4 | -18 +/- 7 |
+| zero4 | +8 +/- 7 |
+| d2 | level |
+| minutes an iteration | 5.2 vs 3.6 |
+
+| self-play, iter100-125 | draws a batch | plies | top move's share of a target | target entropy |
+| --- | --- | --- | --- | --- |
+| z6n, 200 sims | 1,935 | 24.5 | 0.71 | 0.98 |
+| z6q, 200 with 800 on a quarter | 1,835 | 26.5 | 0.76 | 0.77 |
+
+The games are close to z6n's, and the targets are sharper, as designed. The result is
+worse, level with z6k at 400. So **the 800-sim loss was not about the games 800 played. The
+deeper targets themselves train worse here.** This fits the whole curve: every step that
+made the targets sharper (1600, 800, now deep targets on cheap games) cost strength, and
+every step that softened them (400, 200) bought it.
+
+One confound is left: z6q writes a quarter as many policy targets. The sims curve, where
+every record carries a target, already says depth alone hurts, so the confound is unlikely
+to reverse the sign. The playout cap stays in the code, off by default.
+
 ## Settled settings
 
 | knob | value | why |
@@ -703,7 +738,8 @@ zero6's plateau was the learning rate, so the first thing tried on this one is a
   is exactly the confound in the 800-vs-3200 result above: if deep targets on 800-sim games
   help, the 3200-sim regression was about game length, and better targets are free. If they
   still hurt, deeper targets are genuinely bad here and the question is closed.
-  **Implemented**: `--full-sims N --full-frac p` on `nn.zero` and `nn.selfplay`
+  **Measured, and no** (z6q, above): deep targets on cheap games are -15 against plain
+  cheap ones. **Implemented** as `--full-sims N --full-frac p` on `nn.zero` and `nn.selfplay`
   (`FULLSIMS`/`FULLFRAC` in `zero_runs.conf`). A move is searched at `N` with probability
   `p` and at `--sims` otherwise; only the full searches write `visits`, and a record with
   empty `visits` trains the value head alone, with the policy loss averaged over the
