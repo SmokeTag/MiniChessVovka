@@ -28,8 +28,9 @@ Authorised as six runs, then extended to "many rounds"; the counter keeps going.
 | 09-19 04:06 | | queued **7** z5b to start by itself when z6r's evaluation ends (`night/night4.sh`, judged at equal time against v0.5 = z6n/iter135 at 600 sims) | |
 | 09-19 07:40 -> | **7** z5b | started on its own after z6r; 128x10 from z5a:29 at the new recipe, to iter069 | running |
 | 09-19 07:55 | measure | self-play's batch of 128 flattens a 200-sim target (entropy 1.71 vs 1.15 at batch 16) with little change to its top move: every sims result is partly a batch result. Registered z6s | |
+| 09-19 07:55 | | queued **8** z6s to start by itself when z5b's evaluation ends | |
 
-Planned after run 7 (as of 09-19 08:00):
+Planned after run 7 (as of 09-19 07:55):
 - **8** z6s: self-play batch 32 at 200 sims, from z6n:140 (the plateau), control z6n.
 - Then plateau levers from z6n:140 on the same control: games per iteration (10000 at 200
   sims costs what 5000 at 400 did), and the search's c_puct, never tuned.
