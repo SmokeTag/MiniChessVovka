@@ -184,6 +184,9 @@ def main():
                          "the rest are searched at --sims and train the value head alone. "
                          "0 (the default) searches every move at --sims")
     ap.add_argument("--full-frac", type=float, default=0.25)
+    ap.add_argument("--target-temp", type=float, default=1.0,
+                    help="train on the visit distribution raised to 1/T and renormalised; "
+                         "> 1 softens the policy targets. The records are stored as searched")
     ap.add_argument("--opening-plies", type=int, default=selfplay.OPENING_PLIES,
                     help="self-play games start after 0..N uniformly random legal moves. "
                          "0 reproduces the old behaviour, every game from the initial "
@@ -278,7 +281,8 @@ def main():
             weight_decay=1e-4, value_weight=train_zero.VALUE_WEIGHT,
             device=args.device, seed=args.seed + i,
             channels=args.channels, blocks=args.blocks,
-            init_from=prev, log=lambda s: print(s, flush=True))
+            init_from=prev, log=lambda s: print(s, flush=True),
+            target_temp=args.target_temp)
 
         row = {"iteration": i, "seconds": time.time() - it_started,
                "selfplay": {k: sp.get(k)
