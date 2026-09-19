@@ -737,6 +737,41 @@ search good enough to be worth copying. The policy-target temperature (`--target
 `TARGET_T`), which softens the 200-sim targets without weakening the search, is the test
 of that: `z6r`, T = 2, with z6n as the control.
 
+### Softening the targets by hand: much worse
+
+z6r trains on each 200-sim target raised to 1/2 and renormalised, from the same branch
+point and seed as z6n:
+
+| measure | z6r vs z6n |
+| --- | --- |
+| iter125 head to head, 1000 games | **-125 +/- 15** |
+| pooled iter104-125, zero3 rung | -68 +/- 5 |
+| zero4 | -69 +/- 7 |
+| d4 | -41 +/- 7 |
+| d2 | -31 +/- 9 |
+| own slope on the bar | -1.6 Elo/iter, still falling |
+
+It does not settle anywhere. Self-play's own target entropy climbed from 0.88 at iter100
+to 1.92 at iter125, against 2.82 for a uniform choice: a flatter target trains a flatter
+prior, the search from a flatter prior spreads its visits wider, and the next target is
+flatter again. The temperature is applied on top of that every iteration, so the loop
+runs away towards uniform.
+
+So **"softer targets train better" is wrong as stated.** The four results that bear on it:
+
+| run | targets vs z6n's | result vs z6n |
+| --- | --- | --- |
+| z6q, 800-sim targets on 200-sim games | sharper | -15 |
+| z6k, 400 sims | sharper | -8 (z6n is +8 over it) |
+| z6p, 100 sims | softer | -34 |
+| z6r, 200-sim targets at T=2 | much softer | -125 |
+
+200 sims is best from both sides, and neither a sharper nor a softer target of any origin
+beats it. Whatever 200 buys, it is not a direction on a sharpness axis. What is left is
+the plainest reading: the target that trains best is the one from the search budget that
+fits this network and this learning rate, and 200 is where that budget is for a 64x6.
+The temperature stays in the code, default 1, and should not be used above it.
+
 ## Settled settings
 
 | knob | value | why |
