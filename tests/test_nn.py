@@ -447,8 +447,12 @@ def test_playout_cap_writes_targets_only_from_full_searches():
     for r in value_only:
         teacher.restore(r)  # a value-only record still rebuilds its position
 
-    assert all(r["visits"] for r in _tiny_game(full_sims=0, full_frac=0.5)), \
-        "full_sims=0 is the plain loop: every move is a full search"
+    plain = _tiny_game(full_sims=0, full_frac=0.5)
+    # `all()` of an empty game is True, which is how a plain loop that played no moves at
+    # all once passed this test: the game has to exist before its targets are counted.
+    assert len(plain) > 10, "full_sims=0 is the plain loop and must still play a game"
+    assert all(r["visits"] for r in plain), \
+        "full_sims=0 is the plain loop: every move is a full search at --sims"
     assert not any(r["visits"] for r in _tiny_game(full_sims=8, full_frac=0.0)), \
         "full_frac=0 leaves no policy targets at all"
 

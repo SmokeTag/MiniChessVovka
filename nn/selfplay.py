@@ -183,9 +183,13 @@ def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
 
         fen = rs.to_fen(gs)
         turn = gs.current_turn
-        full = full_sims <= 0 or rng.random() < full_frac
-        tree = search_with_root_noise(searcher, gs, rng, full_sims if full else sims,
-                                      alpha, eps)
+        # Without a cap every move is a full search at `sims`. The short-circuit keeps the
+        # plain loop from drawing a random number, so its rng stream -- and a same-seed
+        # control's games -- is exactly what it was before the cap existed.
+        capped = full_sims > 0
+        full = not capped or rng.random() < full_frac
+        budget = full_sims if capped and full else sims
+        tree = search_with_root_noise(searcher, gs, rng, budget, alpha, eps)
 
         entries = tree.root_visits() if hasattr(tree, "root_visits") else tree.root_moves()
         if not entries:
