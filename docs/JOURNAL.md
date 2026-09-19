@@ -24,6 +24,13 @@ Authorised as six runs, then extended to "many rounds"; the counter keeps going.
 | 09-19 00:50 -> 01:00 | fix | `9eb8451`: plain self-play searches at `--sims` again; the test that missed it now fails on the old code. Only z6p was affected; z6q ran capped | |
 | 09-19 01:00 -> | **5** z6p | relaunched, empty iteration removed | running |
 
-Planned after run 4: **5** z6p = 100 sims from z6g:99, control z6n;
-**6** continue the winning line; then z3l (the record holder's own weights at the new
-recipe) or one from-random run at the final recipe.
+Planned after run 5 (as of 09-19 01:10):
+- **6** z6r: softer policy targets, `--target-temp 2`, at the winning sims, from z6g:99 with
+  the winning sims run as control. Code is on branch `target-temperature` (worktree
+  `../chess-tt`), merged once z6p finishes. z6q said depth hurts the targets; this softens
+  them directly at a fixed search budget.
+- **7** z5b: the capacity question, asked fairly for the first time. z5a/iter029, the best
+  128x10, continued at the new recipe (lr 1.25e-4, 200 sims, window 8). Every 128x10 so far
+  trained at 800+ sims and lr 2e-3, both since shown to be bad. Judged at equal time against
+  z6n/iter135.
+- Then continue whichever line leads, confirmed against the record on fresh openings.
