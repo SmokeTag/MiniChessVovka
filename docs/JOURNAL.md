@@ -26,9 +26,10 @@ Authorised as six runs, then extended to "many rounds"; the counter keeps going.
 | 09-19 04:00 | | merged `target-temperature` into main | |
 | 09-19 04:00 -> 07:40 | **6** z6r | policy targets at T=2 on 200-sim self-play, from z6g:99 to iter125, control z6n | **much worse: -125 +/- 15 head to head**, -68 on the bar and still falling; self-play entropy ran away 0.88 -> 1.92. Softness is not the lever |
 | 09-19 04:06 | | queued **7** z5b to start by itself when z6r's evaluation ends (`night/night4.sh`, judged at equal time against v0.5 = z6n/iter135 at 600 sims) | |
-| 09-19 07:40 -> | **7** z5b | started on its own after z6r; 128x10 from z5a:29 at the new recipe, to iter069 | running |
+| 09-19 07:40 -> 10:56 | **7** z5b | started on its own after z6r; 128x10 from z5a:29 at the new recipe, to iter069 | **stopped by the user after iter046** (17 of 40 iterations, 12.3 min each). Not evaluated yet |
 | 09-19 07:55 | measure | self-play's batch of 128 flattens a 200-sim target (entropy 1.71 vs 1.15 at batch 16) with little change to its top move: every sims result is partly a batch result. Registered z6s | |
 | 09-19 07:55 | | queued **8** z6s to start by itself when z5b's evaluation ends | |
+| 09-19 10:51 | | the user asked to stop after the current iteration: z5b flagged, its evaluation and the queued z6s cancelled. Nothing is running | |
 
 Planned after run 7 (as of 09-19 07:55):
 - **8** z6s: self-play batch 32 at 200 sims, from z6n:140 (the plateau), control z6n.
