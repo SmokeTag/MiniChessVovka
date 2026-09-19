@@ -480,3 +480,16 @@ def test_trainer_averages_policy_loss_over_the_targets_it_has():
             weight_decay=0.0, value_weight=1.0, device="cpu", seed=0, channels=8, blocks=1,
             log=lambda s: None)
     assert hist[0]["policy_loss"] == 0.0 and np.isfinite(hist[0]["value_loss"])
+
+
+def test_target_temperature_softens_and_leaves_one_alone():
+    from nn import train_zero
+    p = [np.array([0.7, 0.2, 0.1], dtype=np.float32), np.array([], dtype=np.float32)]
+    assert train_zero.soften(p, 1.0) is p, "T=1 must be the untouched targets"
+    q = train_zero.soften(p, 2.0)
+    assert q[1].size == 0, "a value-only record stays value-only"
+    assert abs(float(q[0].sum()) - 1.0) < 1e-6
+    ent = lambda v: float(-(v * np.log(v)).sum())
+    assert ent(q[0]) > ent(p[0]), "T > 1 flattens the target"
+    assert np.argsort(q[0]).tolist() == np.argsort(p[0]).tolist(), "the order is kept"
+    assert np.allclose(train_zero.soften([p[0]], 0.5)[0], (p[0] ** 2) / (p[0] ** 2).sum())

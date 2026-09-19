@@ -98,13 +98,35 @@ def _make_targets(sel, pol_idx, pol_p, legal, action_space, device):
     return target, mask
 
 
+def soften(pol_p, temp):
+    """Each policy target raised to 1/temp and renormalised; temp > 1 flattens it.
+
+    Applied at training time, never stored: a record keeps the search's own visit
+    distribution, so the same window can be trained at any temperature. temp == 1 returns
+    the targets untouched (the same arrays, not copies).
+    """
+    if temp == 1.0:
+        return pol_p
+    out = []
+    for p in pol_p:
+        if p.size:
+            q = np.power(p.astype(np.float64), 1.0 / temp)
+            p = (q / q.sum()).astype(np.float32)
+        out.append(p)
+    return out
+
+
 def run(records, out_path, epochs, batch, lr, weight_decay, value_weight,
-        device, seed, channels, blocks, init_from=None, log=print):
+        device, seed, channels, blocks, init_from=None, log=print, target_temp=1.0):
     import minichess_engine as rs
     rng = np.random.default_rng(seed)
     torch.manual_seed(seed)
 
     x, pol_idx, pol_p, value, legal = encode_records(records)
+    # Every sharper-target experiment so far trained worse (1600 and 800 sims, and deep
+    # targets on cheap games in z6q) and every softer one better, so the temperature is
+    # a knob on the target itself, independent of the search that wrote it.
+    pol_p = soften(pol_p, target_temp)
     n = len(records)
     # A record with no visits is value-only (playout cap randomization in nn/selfplay.py):
     # it gets a zero policy target, which contributes nothing to the cross-entropy, and
@@ -190,6 +212,7 @@ def run(records, out_path, epochs, batch, lr, weight_decay, value_weight,
         # value head already speaks in outcomes".
         "value_scale": 1.0,
         "epochs": epochs,
+        "target_temp": target_temp,
         "history": history,
     })
     return net, history
@@ -209,6 +232,8 @@ def main():
     ap.add_argument("--channels", type=int, default=64)
     ap.add_argument("--blocks", type=int, default=6)
     ap.add_argument("--init-from", default=None)
+    ap.add_argument("--target-temp", type=float, default=1.0,
+                    help="train on visits^(1/T), renormalised; > 1 softens the targets")
     args = ap.parse_args()
 
     records = []
@@ -216,7 +241,8 @@ def main():
         records.extend(selfplay.load_records(name))
     print("replay window: %d records from %s" % (len(records), ", ".join(args.data)))
     run(records, args.out, args.epochs, args.batch, args.lr, args.weight_decay,
-        args.value_weight, args.device, args.seed, args.channels, args.blocks, args.init_from)
+        args.value_weight, args.device, args.seed, args.channels, args.blocks, args.init_from,
+        target_temp=args.target_temp)
 
 
 if __name__ == "__main__":
