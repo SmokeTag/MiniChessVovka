@@ -21,10 +21,10 @@ Authorised as six runs, then extended to "many rounds"; the counter keeps going.
 | 09-17 11:36 -> | **4** z6q | playout cap: 200 sims, targets from 800 on 1/4 of moves, from z6g:99 to iter125, control z6n | reached iter115, then the machine was rebooted; idle until 09-18 |
 | 09-18 19:52 -> 22:10 | **4** z6q | resumed from iter116 | **worse: -15 +/- 11 head to head, -15 +/- 5 pooled on the bar.** Deeper targets on the same cheap games train worse; depth hurts the targets, not the games |
 | 09-19 00:46 -> 00:47 | **5** z6p | 100 sims from z6g:99, control z6n | first iteration wrote 5000 empty games: the playout-cap merge sent plain self-play to a 0-sim search. Stopped before any training |
-| 09-19 00:50 -> 01:00 | fix | `9eb8451`: plain self-play searches at `--sims` again; the test that missed it now fails on the old code. Only z6p was affected; z6q ran capped | |
-| 09-19 01:00 -> | **5** z6p | relaunched, empty iteration removed | running |
+| 09-19 00:47 -> 00:50 | fix | `9eb8451`: plain self-play searches at `--sims` again; the test that missed it now fails on the old code. Only z6p was affected; z6q ran capped | |
+| 09-19 00:50 -> | **5** z6p | relaunched, empty iteration removed | running |
 
-Planned after run 5 (as of 09-19 01:10):
+Planned after run 5 (as of 09-19 00:53):
 - **6** z6r: softer policy targets, `--target-temp 2`, at the winning sims, from z6g:99 with
   the winning sims run as control. Code is on branch `target-temperature` (worktree
   `../chess-tt`), merged once z6p finishes. z6q said depth hurts the targets; this softens
