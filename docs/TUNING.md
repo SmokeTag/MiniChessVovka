@@ -716,12 +716,33 @@ One confound is left: z6q writes a quarter as many policy targets. The sims curv
 every record carries a target, already says depth alone hurts, so the confound is unlikely
 to reverse the sign. The playout cap stays in the code, off by default.
 
+### 100 simulations: the curve turns
+
+z6p is 100 sims from the same branch point, with z6n (200) as the control:
+
+| measure | z6p vs z6n |
+| --- | --- |
+| iter125 head to head, 1000 games | **-34 +/- 11** |
+| pooled iter104-125, zero3 rung | -9 +/- 5 |
+| zero4, d4 | -4 |
+| d2 | -10 +/- 10 |
+| minutes an iteration | 3.3 vs 3.6 |
+
+Worse, and hardly cheaper, since at 100 sims training and overhead are most of an
+iteration. **The self-play sims curve for 64x6 reads 3200 < 1600 = 800 < 400 <= 200 > 100.**
+
+This also narrows the explanation. 100 sims writes softer targets than 200 and trains
+worse, so softness alone is not the gain. The target has to be soft *and* come from a
+search good enough to be worth copying. The policy-target temperature (`--target-temp`,
+`TARGET_T`), which softens the 200-sim targets without weakening the search, is the test
+of that: `z6r`, T = 2, with z6n as the control.
+
 ## Settled settings
 
 | knob | value | why |
 | --- | --- | --- |
 | `--opening-plies` | 6 | the funnel, above |
-| `--sims` (self-play) | **200** | 400 beat 800 by +39 at equal iterations (z6k); 200 is level or better than 400 at 70% of its cost (z6n); 1600 is level with 800 at 2x (z6h); 3200 cost ~40 Elo. 100 is untested |
+| `--sims` (self-play) | **200** | 400 beat 800 by +39 at equal iterations (z6k); 200 is level or better than 400 at 70% of its cost (z6n); 100 is -34 against 200 (z6p); 1600 is level with 800 at 2x (z6h); 3200 cost ~40 Elo |
 | `--lr` | **1.25e-4** | constant, no schedule. 2e-3 was the plateau: 5e-4 +10, 1.25e-4 +13, 3e-5 no better (z6b-z6f) |
 | `--games` | 5000 | 12000 buys nothing; 2000 was below the noise floor in zero1 |
 | `--epochs` | 2 | 6 already overfits a 1.2M window; at the low lr, 4 is worse and 1 is level (z6i, z6j) |
@@ -760,7 +781,7 @@ to reverse the sign. The playout cap stays in the code, off by default.
   the shared training setup or the arena, not to one run. z6k, the 400-sim branch, is the first to
   move it (+24 pooled over z6m), which points at self-play never visiting the tactical
   positions depth 2 wins on. Still unexplained.
-- **The low end of the sims curve.** 3200 < 1600 = 800 < 400 <= 200 (z6h, z6k, z6n). 100 has not been run; the step 400 -> 200 was smaller than 800 -> 400, so it may be near the turn.
+- **The sims curve is mapped for 64x6**: 3200 < 1600 = 800 < 400 <= 200 > 100 (z6h, z6k, z6n, z6p). Whether the optimum moves with network size is open.
 - **A learning-rate schedule.** The rate is constant; every gain so far came from lowering it once. A decay, or a warm restart when a line flattens, is untested.
 - **Depth 8 at equal time.** iter018 at 30,000 sims is level with depth-8 while spending
   0.36x its clock (8 games only). The matched-time match (~85,000 sims) has not been run.
