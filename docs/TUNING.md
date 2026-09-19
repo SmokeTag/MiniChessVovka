@@ -772,6 +772,23 @@ the plainest reading: the target that trains best is the one from the search bud
 fits this network and this learning rate, and 200 is where that budget is for a 64x6.
 The temperature stays in the code, default 1, and should not be used above it.
 
+**A confound under all of it: the self-play batch.** Self-play evaluates leaves 128 at a
+time (`--batch`, `BATCH` in `zero_runs.conf`), spread across the tree by virtual loss. At
+200 sims that is about two rounds a move, close to breadth-first; at 100 it is one. The
+arena plays at batch 16. Measured on 150 positions from z6n's self-play, fresh searches
+with no noise and no tree reuse, against an 800-sim, batch-16 reference:
+
+| search | target entropy | top move's share | same top move as the reference |
+| --- | --- | --- | --- |
+| 200 sims, batch 128 (self-play) | 1.71 | 0.54 | 82% |
+| 200 sims, batch 16 | 1.15 | 0.65 | 85% |
+| 800 sims, batch 16 | 0.79 | 0.75 | -- |
+
+The batch flattens a 200-sim target far more than the sims do, and barely changes its top
+move. So the best setting found, 200 sims at batch 128, is also a heavily diluted search,
+and every point on the sims curve is partly a point on a batch curve. `z6s` (batch 32 at
+200 sims, from the plateau) is the test.
+
 ## Settled settings
 
 | knob | value | why |
