@@ -25,6 +25,7 @@ Authorised as six runs, then extended to "many rounds"; the counter keeps going.
 | 09-19 00:50 -> 03:59 | **5** z6p | relaunched, empty iteration removed | **worse: -34 +/- 11 head to head**, -9 +/- 5 pooled on the bar, and only 8% cheaper. The sims curve turns at 200 |
 | 09-19 04:00 | | merged `target-temperature` into main | |
 | 09-19 04:00 -> | **6** z6r | policy targets at T=2 on 200-sim self-play, from z6g:99 to iter125, control z6n | running |
+| 09-19 04:15 | | queued **7** z5b to start by itself when z6r's evaluation ends (`night/night4.sh`, judged at equal time against v0.5 = z6n/iter135 at 600 sims) | |
 
 Planned after run 6 (as of 09-19 04:05):
 - **7** z5b: the capacity question, asked fairly for the first time. z5a/iter029, the best
