@@ -716,3 +716,19 @@ def test_balanced_openings_suite_replays_cleanly():
         assert fen == row["fen"]
         fens.add(fen)
     assert len(fens) == len(openings), "duplicate FENs in balanced_openings.json"
+
+
+def test_arena_defaults_to_balanced_openings_suite():
+    """`arena.run_match` uses `bench/balanced_openings.json` automatically unless opted out."""
+    from nn import arena
+
+    p1 = arena.RandomPlayer(seed=1)
+    p2 = arena.RandomPlayer(seed=2)
+    res_default = arena.run_match(p1, p2, games=4, seed=arena.DEFAULT_SEED,
+                                  opening_plies=(2, 8), ply_cap=40, quiet=True)
+    assert res_default["openings_source"] == "bench/balanced_openings.json"
+
+    res_rand = arena.run_match(p1, p2, games=4, seed=arena.DEFAULT_SEED,
+                               opening_plies=(2, 8), ply_cap=40, quiet=True,
+                               random_openings=True)
+    assert res_rand["openings_source"] == "random"

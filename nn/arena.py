@@ -36,6 +36,8 @@ from gamestate import GameState
 from nn import paths
 
 WIN, DRAW, LOSS = "win", "draw", "loss"
+DEFAULT_SEED = 20260902
+DEFAULT_OPENINGS_FILE = os.path.join(paths.repo_root(), "bench", "balanced_openings.json")
 
 class RandomPlayer:
     name = "random"
@@ -294,21 +296,34 @@ def load_openings_file(path):
     return [[_deserialize_move(m) for m in row["moves"]] for row in rows]
 
 def run_match(subject, opponent, games, seed, opening_plies, ply_cap, quiet=True,
-              max_opening_eval=0, opening_eval_depth=2, openings_file=None):
-    if openings_file:
-        pool = load_openings_file(openings_file)
-        need = games // 2
-        if len(pool) < need:
+              max_opening_eval=0, opening_eval_depth=2, openings_file=None,
+              random_openings=False):
+    need = games // 2
+    source = "random"
+    use_file = openings_file
+    explicit = bool(openings_file)
+    if not use_file and not random_openings and max_opening_eval == 0 and os.path.exists(DEFAULT_OPENINGS_FILE):
+        use_file = DEFAULT_OPENINGS_FILE
+
+    openings = None
+    if use_file:
+        pool = load_openings_file(use_file)
+        if len(pool) >= need:
+            openings = pool[:need] if seed == DEFAULT_SEED else random.Random(seed).sample(pool, need)
+            source = os.path.relpath(use_file, paths.repo_root())
+        elif explicit:
             raise ValueError("%s has %d openings, need %d for %d games"
-                             % (openings_file, len(pool), need, games))
-        openings = pool[:need]
-    else:
+                             % (use_file, len(pool), need, games))
+
+    if openings is None:
+        eff_max = max_opening_eval if (random_openings or max_opening_eval > 0) else 250
         rng = random.Random(seed)
         openings = [
             random_opening(rng, rng.randint(*opening_plies),
-                           max_eval=max_opening_eval, eval_depth=opening_eval_depth)
-            for _ in range(games // 2)
+                           max_eval=eff_max, eval_depth=opening_eval_depth)
+            for _ in range(need)
         ]
+        source = "random" if eff_max == 0 else "random(d%d<=%dcp)" % (opening_eval_depth, eff_max)
 
     tally = {WIN: 0, DRAW: 0, LOSS: 0}
     plies = []
@@ -355,6 +370,7 @@ def run_match(subject, opponent, games, seed, opening_plies, ply_cap, quiet=True
         "subject_seconds": subject.seconds,
         "opponent_seconds": opponent.seconds,
         "anomalies": anomalies,
+        "openings_source": source,
         "seconds": time.time() - started,
     }
 
@@ -442,10 +458,11 @@ def main():
                          "the subject's own checkpoint to measure what search is worth: "
                          "the same weights at 400 against 1600")
     ap.add_argument("--games", type=int, default=200)
-    ap.add_argument("--seed", type=int, default=20260902)
+    ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
     ap.add_argument("--openings-file", default=None,
-                    help="use a pre-filtered opening suite JSON (e.g. bench/balanced_openings.json) "
-                         "instead of generating random walks on the fly")
+                    help="opening suite JSON (defaults to bench/balanced_openings.json when present)")
+    ap.add_argument("--random-openings", action="store_true",
+                    help="use unfiltered random walks instead of bench/balanced_openings.json")
     ap.add_argument("--opening-plies", type=int, nargs=2, default=[2, 8])
     ap.add_argument("--max-opening-eval", type=int, default=0,
                     help="reject random openings whose depth-2 eval exceeds this many cp "
@@ -503,13 +520,17 @@ def main():
     else:
         opponent = AlphaBetaPlayer(args.depth)
 
-    print("arena: %s vs %s, %d games (%d openings x 2 colours)"
-          % (subject.name, opponent.name, args.games, args.games // 2))
+    openings_desc = (args.openings_file or (
+        "random" if args.random_openings or args.max_opening_eval > 0
+        else ("bench/balanced_openings.json" if os.path.exists(DEFAULT_OPENINGS_FILE) else "random")))
+    print("arena: %s vs %s, %d games (%d openings [%s] x 2 colours)"
+          % (subject.name, opponent.name, args.games, args.games // 2, openings_desc))
     result = run_match(subject, opponent, args.games, args.seed,
                        tuple(args.opening_plies), args.ply_cap, quiet=False,
                        max_opening_eval=args.max_opening_eval,
                        opening_eval_depth=args.opening_eval_depth,
-                       openings_file=args.openings_file)
+                       openings_file=args.openings_file,
+                       random_openings=args.random_openings)
 
     print("\n%s vs %s" % (result["subject"], result["opponent"]))
     print("  %d games: +%d =%d -%d" % (result["games"], result["wins"],

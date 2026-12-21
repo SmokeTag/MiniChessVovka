@@ -23,6 +23,8 @@
 #   SIMS    the ladder's simulation budget (400). Every measurement in the project was taken
 #           at 400, so a trajectory at another budget cannot be laid beside the others.
 #   BATCH   arena leaf batch (16)
+#   OPENINGS opening suite: balanced (default, uses bench/balanced_openings.json via nn.arena),
+#           random (legacy unfiltered walks), or a path to a JSON suite.
 #   FROM    first iteration to measure; START  what "own start" means in stage B.
 #           Both come from the run's BRANCH in zero_runs.conf: a branch is measured only
 #           from its first own iteration, against the checkpoint it branched from.
@@ -52,7 +54,7 @@ OUT="$DATA/experiments/${RUN}_eval"
 CKPTS="$Z/$RUN/checkpoints"
 PY="./venv/bin/python"
 
-SIMS=400 BATCH=16 SCALE=1
+SIMS=400 BATCH=16 SCALE=1 OPENINGS=balanced
 V04="weights/v0.4-selfplay-beats-d6/best.pt"
 # The two network rungs and which is the bar. Rungs are named for their opponent (z3, z4)
 # whatever their role, and the TAGs name stage B's files, so a 128x10 run's files keep the
@@ -73,7 +75,7 @@ fi
 POS=()
 for a in "$@"; do
   case "$a" in
-    SCALE=*|SIMS=*|BATCH=*|FROM=*|START=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
+    SCALE=*|SIMS=*|BATCH=*|FROM=*|START=*|OPENINGS=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
     *=*) echo "unknown setting '${a%%=*}' (see --help)" >&2; exit 2 ;;
     *)   POS+=("$a") ;;
   esac
@@ -93,8 +95,14 @@ match() {
   local name="$1" ck="$2"; shift 2
   if [ -s "$OUT/$name.json" ]; then echo "  skip $name (done)"; return 0; fi
   if [ ! -s "$ck" ]; then echo "  skip $name (no $ck)"; return 0; fi
+  local op_args=()
+  case "$OPENINGS" in
+    balanced|"") ;;
+    random) op_args=(--random-openings) ;;
+    *)      op_args=(--openings-file "$OPENINGS") ;;
+  esac
   $PY -m nn.arena --sims "$SIMS" --batch "$BATCH" --checkpoint "$ck" \
-      --out "$OUT/$name.json" "$@" > "$OUT/$name.log" 2>&1 \
+      "${op_args[@]}" --out "$OUT/$name.json" "$@" > "$OUT/$name.log" 2>&1 \
     || { echo "  !! $name FAILED -- see $OUT/$name.log"; rm -f "$OUT/$name.json"; return 1; }
   $PY - "$OUT/$name.json" "$name" <<'PY'
 import json, sys

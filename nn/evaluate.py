@@ -81,12 +81,13 @@ from nn import paths
 # The battery. Changing anything in this block means bumping BATTERY_VERSION.
 # ---------------------------------------------------------------------------
 
-BATTERY_VERSION = 3
+BATTERY_VERSION = 4
 
 SIMULATIONS = 400       # what self-play spends per move, so this is what a run's weights were shaped by
 BATCH = 16              # virtual loss is worth ~8x here; above this the boundary, not the GPU, is the cost
 PLY_CAP = 200
 OPENING_PLIES = (2, 8)
+OPENINGS_FILE = "bench/balanced_openings.json"
 SEED = 20260902         # fixed: the same openings in the same order, every time
 GAMES = 100             # per rung, halved by --quick
 ANCHOR = "weights/v0.2-bootstrap-150k/best.pt"
@@ -213,8 +214,8 @@ def run_battery(path, args):
     print("          run %s, epoch %s, top1 %s, sha %s"
           % (meta.get("run", "?"), meta.get("epoch", "?"),
              _fmt(meta.get("metrics", {}).get("top1")), digest[:12]))
-    print("battery   v%d, %d sims, batch %d, seed %d, openings %d-%d plies"
-          % (BATTERY_VERSION, SIMULATIONS, BATCH, SEED, *OPENING_PLIES))
+    print("battery   v%d, %d sims, batch %d, seed %d, openings %s"
+          % (BATTERY_VERSION, SIMULATIONS, BATCH, SEED, OPENINGS_FILE))
     print()
 
     results = []
@@ -234,8 +235,10 @@ def run_battery(path, args):
 
         print("  %-14s %d games ..." % (rung["key"], games), end=" ", flush=True)
         with hushed(args.verbose), bookless():
+            op_path = os.path.join(paths.repo_root(), OPENINGS_FILE)
             row = arena.run_match(subject, opponent, games=games, seed=SEED,
-                                  opening_plies=OPENING_PLIES, ply_cap=PLY_CAP, quiet=True)
+                                  opening_plies=OPENING_PLIES, ply_cap=PLY_CAP, quiet=True,
+                                  openings_file=op_path if os.path.exists(op_path) else None)
         row["rung"] = rung["key"]
         row["elo"] = elo(row["score"], row["games"])
         results.append(row)
