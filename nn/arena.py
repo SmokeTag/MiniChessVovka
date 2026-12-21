@@ -281,14 +281,34 @@ def play_game(white, black, opening, ply_cap=200):
         return (LOSS if gs.current_turn == "w" else WIN), gs.ply_count, gs.game_over_message
     return DRAW, gs.ply_count, gs.game_over_message or "no legal moves"
 
+def _deserialize_move(raw):
+    if raw[0] == "drop":
+        return ("drop", raw[1], (int(raw[2][0]), int(raw[2][1])))
+    return ((int(raw[0][0]), int(raw[0][1])), (int(raw[1][0]), int(raw[1][1])), raw[2])
+
+def load_openings_file(path):
+    """Load pre-generated openings from JSON (created by `bench/gen_balanced_openings.py`)."""
+    with open(path) as fh:
+        data = json.load(fh)
+    rows = data["openings"] if isinstance(data, dict) else data
+    return [[_deserialize_move(m) for m in row["moves"]] for row in rows]
+
 def run_match(subject, opponent, games, seed, opening_plies, ply_cap, quiet=True,
-              max_opening_eval=0, opening_eval_depth=2):
-    rng = random.Random(seed)
-    openings = [
-        random_opening(rng, rng.randint(*opening_plies),
-                       max_eval=max_opening_eval, eval_depth=opening_eval_depth)
-        for _ in range(games // 2)
-    ]
+              max_opening_eval=0, opening_eval_depth=2, openings_file=None):
+    if openings_file:
+        pool = load_openings_file(openings_file)
+        need = games // 2
+        if len(pool) < need:
+            raise ValueError("%s has %d openings, need %d for %d games"
+                             % (openings_file, len(pool), need, games))
+        openings = pool[:need]
+    else:
+        rng = random.Random(seed)
+        openings = [
+            random_opening(rng, rng.randint(*opening_plies),
+                           max_eval=max_opening_eval, eval_depth=opening_eval_depth)
+            for _ in range(games // 2)
+        ]
 
     tally = {WIN: 0, DRAW: 0, LOSS: 0}
     plies = []
@@ -423,6 +443,9 @@ def main():
                          "the same weights at 400 against 1600")
     ap.add_argument("--games", type=int, default=200)
     ap.add_argument("--seed", type=int, default=20260902)
+    ap.add_argument("--openings-file", default=None,
+                    help="use a pre-filtered opening suite JSON (e.g. bench/balanced_openings.json) "
+                         "instead of generating random walks on the fly")
     ap.add_argument("--opening-plies", type=int, nargs=2, default=[2, 8])
     ap.add_argument("--max-opening-eval", type=int, default=0,
                     help="reject random openings whose depth-2 eval exceeds this many cp "
@@ -485,7 +508,8 @@ def main():
     result = run_match(subject, opponent, args.games, args.seed,
                        tuple(args.opening_plies), args.ply_cap, quiet=False,
                        max_opening_eval=args.max_opening_eval,
-                       opening_eval_depth=args.opening_eval_depth)
+                       opening_eval_depth=args.opening_eval_depth,
+                       openings_file=args.openings_file)
 
     print("\n%s vs %s" % (result["subject"], result["opponent"]))
     print("  %d games: +%d =%d -%d" % (result["games"], result["wins"],

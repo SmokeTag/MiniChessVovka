@@ -687,3 +687,32 @@ def test_balanced_opening_filter_bounds_d2_eval():
                 gs.complete_promotion("R" if gs.current_turn == "w" else "r")
         score = arena._quiet_depth_eval(ai._sync_to_rust(gs), depth=2)
         assert abs(score) <= 250, "arena opening exceeded cap: %.0f" % score
+
+
+def test_balanced_openings_suite_replays_cleanly():
+    """Every opening in bench/balanced_openings.json replays legally to its recorded FEN."""
+    import json
+    import ai
+    from gamestate import GameState
+    from nn import arena
+
+    suite_path = os.path.join(paths.repo_root(), "bench", "balanced_openings.json")
+    if not os.path.exists(suite_path):
+        pytest.skip("bench/balanced_openings.json not present")
+    with open(suite_path) as fh:
+        raw = json.load(fh)
+    openings = arena.load_openings_file(suite_path)
+    assert len(openings) == len(raw["openings"]) >= 500
+    fens = set()
+    for row, moves in zip(raw["openings"], openings):
+        gs = GameState()
+        gs.setup_initial_board()
+        for mv in moves:
+            assert mv in gs.get_all_legal_moves(), "illegal move %r in opening %s" % (mv, row["fen"])
+            assert gs.make_move(mv, False)
+            if gs.needs_promotion_choice:
+                gs.complete_promotion(mv[2])
+        fen = ai.to_fen(gs)
+        assert fen == row["fen"]
+        fens.add(fen)
+    assert len(fens) == len(openings), "duplicate FENs in balanced_openings.json"
