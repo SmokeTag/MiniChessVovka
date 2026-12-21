@@ -195,12 +195,24 @@ def main():
                     help="network width. Only read when an iteration trains from scratch; "
                          "a warm start takes its shape from the checkpoint it loads")
     ap.add_argument("--blocks", type=int, default=6, help="network depth")
+    ap.add_argument("--arch", choices=["v1", "v2"], default="v1",
+                    help="network architecture for a from-scratch run (v1=ResNet, v2=SE+2conv policy+WDL)")
     ap.add_argument("--batch", type=int, default=128)
+    ap.add_argument("--concurrent-games", type=int, default=1,
+                    help="games held in flight per self-play worker for cross-game GPU batching")
     ap.add_argument("--window", type=int, default=4, help="replay window in iterations")
     ap.add_argument("--max-positions", type=int, default=400_000)
     ap.add_argument("--epochs", type=int, default=6)
     ap.add_argument("--train-batch", type=int, default=256)
     ap.add_argument("--lr", type=float, default=2e-3)
+    ap.add_argument("--no-augment", action="store_true",
+                    help="disable file-mirror symmetry augmentation during training")
+    ap.add_argument("--reset-optimizer", action="store_true",
+                    help="re-initialise AdamW from scratch every iteration (legacy behaviour)")
+    ap.add_argument("--q-weight", type=float, default=0.0,
+                    help="blend MCTS root Q into value targets: (1-w)*z + w*q")
+    ap.add_argument("--amp", action="store_true",
+                    help="use BF16 autocast on CUDA for self-play and training")
     ap.add_argument("--eval-every", type=int, default=4)
     ap.add_argument("--eval-games", type=int, default=40)
     ap.add_argument("--eval-depth", type=int, default=2)
@@ -272,17 +284,22 @@ def main():
                 alpha=selfplay.DIRICHLET_ALPHA, eps=selfplay.DIRICHLET_EPS,
                 temp_plies=selfplay.TEMP_PLIES, seed=args.seed + i * 104729,
                 device=args.device, opening_plies=args.opening_plies,
-                full_sims=args.full_sims, full_frac=args.full_frac)
+                full_sims=args.full_sims, full_frac=args.full_frac,
+                concurrent=args.concurrent_games, amp=args.amp,
+                channels=args.channels, blocks=args.blocks, arch=args.arch)
 
         records = sample_records(_window(args.run, i, args.window), args.max_positions, rng)
         print("  training on window %s" % ", ".join(_window(args.run, i, args.window)), flush=True)
+        opt_path = None if args.reset_optimizer else os.path.join(root, "optimizer.pt")
         _net, history = train_zero.run(
             records, ckpt, epochs=args.epochs, batch=args.train_batch, lr=args.lr,
             weight_decay=1e-4, value_weight=train_zero.VALUE_WEIGHT,
             device=args.device, seed=args.seed + i,
             channels=args.channels, blocks=args.blocks,
             init_from=prev, log=lambda s: print(s, flush=True),
-            target_temp=args.target_temp)
+            target_temp=args.target_temp, augment=not args.no_augment,
+            opt_state_path=opt_path, arch=args.arch, q_weight=args.q_weight,
+            amp=args.amp)
 
         row = {"iteration": i, "seconds": time.time() - it_started,
                "selfplay": {k: sp.get(k)

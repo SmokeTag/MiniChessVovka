@@ -183,12 +183,6 @@ setting the user can see is the one that runs — but it counts seconds rather t
 - **Changing it bumps `generation`**, like `set_depth`: a search already in flight was
   started under the old budget and is not the answer the new setting promises.
 
-**Tree reuse across moves is not implemented.** The engine builds a fresh tree every move,
-so the subtree under the move actually played — worth roughly 2x — is discarded. Doing it
-needs a re-root on the Rust side (`rs.Mcts` only takes a starting position) plus a tree
-kept alive across `AIThread`s, which the GUI's deep-copy-per-move path does not currently
-allow.
-
 **It is now competitive with the search**, which it was not as a raw policy argmax:
 `docs/ZERO.md` measures the same weights at 0.185 against depth-2 with no tree and 0.833
 with 800 simulations, and level with depth-6 at 2,400. Playing it against depth 6 is a

@@ -910,12 +910,30 @@ struct PyMcts {
 #[pymethods]
 impl PyMcts {
     /// A search rooted at `gs`. The position is copied, so the caller may keep playing.
+    ///
+    /// Defaults to parent-relative FPU reduction (`DEFAULT_FPU_REDUCTION`), MCTS-Solver
+    /// exact mate propagation, and a per-search transposition eval cache. Passing an
+    /// explicit fixed `fpu` without `fpu_reduction` reproduces legacy fixed-FPU behaviour.
     #[new]
-    #[pyo3(signature = (gs, c_puct=None, fpu=None))]
-    fn new(gs: &PyGameState, c_puct: Option<f32>, fpu: Option<f32>) -> Self {
+    #[pyo3(signature = (gs, c_puct=None, fpu=None, fpu_reduction=None, use_solver=None, use_eval_cache=None))]
+    fn new(
+        gs: &PyGameState,
+        c_puct: Option<f32>,
+        fpu: Option<f32>,
+        fpu_reduction: Option<f32>,
+        use_solver: Option<bool>,
+        use_eval_cache: Option<bool>,
+    ) -> Self {
         let mut cfg = mcts::Config::default();
         if let Some(c) = c_puct { cfg.c_puct = c; }
-        if let Some(f) = fpu { cfg.fpu = f; }
+        if let Some(r) = fpu_reduction {
+            cfg.fpu_reduction = Some(r);
+        } else if let Some(f) = fpu {
+            cfg.fpu = f;
+            cfg.fpu_reduction = None;
+        }
+        if let Some(s) = use_solver { cfg.use_solver = s; }
+        if let Some(e) = use_eval_cache { cfg.use_eval_cache = e; }
         PyMcts { inner: mcts::Mcts::new(&gs.inner, cfg) }
     }
 
@@ -989,6 +1007,12 @@ impl PyMcts {
 
     #[getter]
     fn simulations(&self) -> usize { self.inner.simulations() }
+
+    #[getter]
+    fn cache_hits(&self) -> usize { self.inner.cache_hits() }
+
+    #[getter]
+    fn root_proven(&self) -> bool { self.inner.root_is_proven() }
 
     #[getter]
     fn pending(&self) -> usize { self.inner.pending_count() }

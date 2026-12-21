@@ -290,9 +290,8 @@ several times a single-PV search at the same depth.
 
 ## Gotchas
 
-- `bot_start.sh` rewrites `play_online.py` in place with `sed -i ''` to flip rated/casual — BSD syntax
-  that fails on Linux. Set `rated=` in `create_minihouse_game` by hand rather than assuming the mode
-  switched.
+- `bot_start.sh` passes `--rated`/`--casual` and `--engine alphabeta|network` to `play_online.py`
+  via CLI flags (`./bot_start.sh rated network`).
 - The numbers that decide moves are the `const`s at the top of `engine_rs/src/eval.rs`
   (`CENTER_BONUS`, `KING_SAFETY_BONUS`, `PIECE_VALUES`); there is no Python copy of them any more.
   Editing one means bumping `EVAL_VERSION` in the same file, or the book keeps serving scores from

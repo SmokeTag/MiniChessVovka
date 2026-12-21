@@ -150,14 +150,17 @@ class MctsPlayer:
     """
 
     def __init__(self, net, device, simulations=800, batch=16, c_puct=None,
-                 name=None, reuse=True):
+                 name=None, reuse=True, fpu=None, fpu_reduction=None,
+                 use_solver=None, use_eval_cache=None, amp=False):
         from nn import mcts as mcts_mod
-        self.evaluator = mcts_mod.Evaluator(net, device)
+        self.evaluator = mcts_mod.Evaluator(net, device, amp=amp)
         self.simulations = simulations
         self.name = name or "mcts-%d" % simulations
         self.searcher = mcts_mod.Searcher(
             self.evaluator, simulations=simulations, batch=batch,
-            c_puct=c_puct or mcts_mod.DEFAULT_C_PUCT, reuse=reuse)
+            c_puct=c_puct or mcts_mod.DEFAULT_C_PUCT, reuse=reuse,
+            fpu=fpu, fpu_reduction=fpu_reduction,
+            use_solver=use_solver, use_eval_cache=use_eval_cache)
 
     def new_game(self):
         self.searcher.reset()
@@ -324,7 +327,7 @@ def _device(args):
     return torch.device("cuda" if torch.cuda.is_available() and args.device != "cpu" else "cpu")
 
 
-def build_net_player(path, args, device, tag, sims=None):
+def build_net_player(path, args, device, tag, sims=None, legacy_mcts=False):
     """A network player from a checkpoint, configured from `args`.
 
     Both sides of a net-vs-net match come through here, which is why it takes the whole
@@ -352,9 +355,21 @@ def build_net_player(path, args, device, tag, sims=None):
           % (tag, path, meta.get("epoch"), meta.get("metrics", {}).get("top1", float("nan"))))
     base = os.path.basename(path)
     if sims:
+        if legacy_mcts:
+            fpu, fpu_red, solver, ecache = 0.0, None, False, False
+            suffix = "-legacy"
+        else:
+            fpu = args.fpu
+            fpu_red = args.fpu_reduction
+            solver = False if args.no_solver else None
+            ecache = False if args.no_eval_cache else None
+            suffix = ""
         return MctsPlayer(net, device, simulations=sims, batch=args.batch,
                           c_puct=args.c_puct, reuse=not args.no_reuse,
-                          name="mcts%d@%s" % (sims, base))
+                          fpu=fpu, fpu_reduction=fpu_red,
+                          use_solver=solver, use_eval_cache=ecache,
+                          amp=args.amp,
+                          name="mcts%d%s@%s" % (sims, suffix, base))
     if args.lookahead:
         return ValueLookaheadPlayer(net, device, name="value1ply@%s" % base)
     return PolicyPlayer(net, device, name="policy@%s" % base)
@@ -364,7 +379,7 @@ def build_subject(args):
     path = args.checkpoint or os.path.join(paths.checkpoint_dir(args.run, create=False), "best.pt")
     if not args.checkpoint and not os.path.exists(path):
         raise SystemExit("no checkpoint at %s -- run nn.train first" % path)
-    return build_net_player(path, args, _device(args), "subject")
+    return build_net_player(path, args, _device(args), "subject", legacy_mcts=args.legacy_mcts)
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -393,6 +408,20 @@ def main():
     ap.add_argument("--batch", type=int, default=16,
                     help="leaves collected per network call (virtual loss fills the batch)")
     ap.add_argument("--c-puct", type=float, default=None)
+    ap.add_argument("--fpu", type=float, default=None,
+                    help="fixed FPU value (disables parent-relative FPU reduction)")
+    ap.add_argument("--fpu-reduction", type=float, default=None,
+                    help="parent-relative FPU reduction constant (default 0.25)")
+    ap.add_argument("--no-solver", action="store_true",
+                    help="disable MCTS-Solver exact mate propagation")
+    ap.add_argument("--no-eval-cache", action="store_true",
+                    help="disable per-search Zobrist eval cache")
+    ap.add_argument("--legacy-mcts", action="store_true",
+                    help="subject uses v1 MCTS (FPU=0, no solver, no eval cache)")
+    ap.add_argument("--opponent-legacy-mcts", action="store_true",
+                    help="opponent uses v1 MCTS (FPU=0, no solver, no eval cache)")
+    ap.add_argument("--amp", action="store_true",
+                    help="use BF16 autocast during network inference on CUDA")
     ap.add_argument("--no-reuse", action="store_true",
                     help="rebuild the tree every move instead of re-rooting it. The "
                          "ablation for tree reuse: same simulation budget, a root that "
@@ -412,7 +441,8 @@ def main():
         if not args.opponent_checkpoint:
             raise SystemExit("--opponent checkpoint needs --opponent-checkpoint PATH")
         opponent = build_net_player(args.opponent_checkpoint, args, _device(args),
-                                    "opponent", sims=args.opponent_sims)
+                                    "opponent", sims=args.opponent_sims,
+                                    legacy_mcts=args.opponent_legacy_mcts)
     elif args.opponent == "random":
         opponent = RandomPlayer(seed=args.seed)
     else:

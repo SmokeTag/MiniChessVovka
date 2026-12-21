@@ -26,8 +26,9 @@ follows from them:
 | 4 | self-play loop | three consecutive gate passes against the previous best |
 | 5 | integration behind `ai.find_best_move` | GUI and bot play through the network |
 
-Phase 5 is half done: the GUI plays the network with MCTS behind it; the chess.com bot
-still always uses the alpha-beta search.
+Phase 5 is complete: both the Pygame GUI (`Engine` button) and the Chess.com bot
+(`play_online.py --engine network` / `./bot_start.sh casual network`) can play through the
+network with MCTS behind it, without importing torch unless selected.
 
 Phases 0 and 1 are done; `docs/ENCODING.md` owns phase 1. This page owns phase 2 on.
 
@@ -524,6 +525,59 @@ phase-2 criterion is a claim about the policy head alone.
 
 See `docs/GUI.md` for the controls and the invariants they have to respect -- chiefly that
 importing the GUI must not import torch, which is checked in a subprocess.
+
+## V2 upgrades: search, training loop, and architecture
+
+Four structural bottlenecks were fixed after Programme 2 plateaued at `v0.5`:
+
+### 1. MCTS V2 (`engine_rs/src/mcts.rs`, `nn/mcts.py`)
+- **Parent-relative FPU reduction** (`fpu_reduction=0.25`, replacing fixed `FPU=0.0`):
+  unvisited children get `Q_parent - 0.25 * sqrt(visited_policy_mass)`. Under `FPU=0.0`,
+  any negative parent position (`Q_parent < 0`) scored unvisited blunders higher than the
+  real defense.
+- **MCTS-Solver**: exact checkmate `Proven::Win` / `Proven::Loss` (with mate distance)
+  propagated bottom-up on backup and preserved across `advance_to` tree reuse. Once a
+  forced mate is proven, selection steers straight into the shortest mate and skips
+  proven-blunder siblings; GPU calls stop on solved subtrees.
+- **Per-search Zobrist eval cache**: caches `(normalized_priors, value)` keyed on
+  `(hash, ply, reps_bucket)` — everything `encode_position` reads — eliminating duplicate
+  GPU evaluations on Crazyhouse move-order transpositions.
+- **Frozen JIT inference (`torch.jit.freeze(torch.jit.trace(...))`)** in `nn.mcts.Evaluator`
+  on CUDA folds BatchNorm into Conv2d and cuts Python launch overhead: `v1 64x6` dropped
+  from **15.0 ms -> 11.1 ms** per 400 sims (**36,000 sims/s**, 1.35× faster).
+
+Measured on identical `v0.5` weights (400 sims, batch 16, 200 games, `--seed 7`):
+- **MCTS V2 vs legacy MCTS V1**: **0.543 ± 0.035 (+30 Elo)** while also 7% faster before
+  JIT (`14.0 ms` vs `15.0 ms/move`; ~+37 Elo at equal time, plus the 1.35× JIT speedup).
+- **vs alpha-beta depth-2 (paired openings)**: `0.818` (13.0 ms) -> **`0.833`** (11.5 ms).
+
+### 2. Zero training & self-play loop (`nn/train_zero.py`, `nn/selfplay.py`, `nn/zero.py`)
+- **File-mirror symmetry wired into `nn/train_zero.py`** (on by default; `--no-augment`
+  to ablate): `nn/symmetry.py` was previously only used by the Phase 2 bootstrap trainer.
+- **Persistent AdamW optimizer state** (`optimizer.pt` per run directory, `--reset-optimizer`
+  to ablate): stops wiping first/second moments at the start of every iteration.
+- **Cross-game batched self-play** (`--concurrent-games 32 --batch 8 --workers 4`):
+  replaces intra-tree `batch=128` (which diluted 200-sim searches via virtual loss) with
+  32 concurrent games per worker at intra-tree batch 8, packing ~100–256 independent leaves
+  into one GPU forward pass. Measured on `v0.5` (200 games @ 200 sims):
+  - Throughput: **635 -> 836 plies/s (+32% faster)** with half the worker processes (4 vs 8).
+  - Target entropy: **1.04 (38%) -> 0.78 (29% of uniform)**; draw rate **42.5% -> 24–30%**.
+- **Root `q` recorded on every self-play move** and optional `--q-weight` blending into
+  value targets.
+
+### 3. Model V2 (`nn/model.py`, `CHECKPOINT_FORMAT = 2`)
+Backward-compatible with format 1 (`v0.1`–`v0.5` still load unchanged). `arch="v2"` adds:
+- **KataGo-style sparse Squeeze-and-Excitation (SE)** blocks (global pool -> scale + bias)
+  on every 3rd block and the final block — global context for Crazyhouse hands and king
+  safety without the kernel-launch storm of SE on every block.
+- **2-layer convolutional policy head** (`Conv3x3 -> BN -> ReLU -> Conv1x1(61)`).
+- **3-class WDL value head** trained with cross-entropy, returning `P(Win) - P(Loss)` in
+  `[-1, 1]` at inference so the MCTS/arena/GUI interface stays unchanged.
+- With frozen JIT, `v2 64x6` (0.58M params) runs at **13.2 ms / 400 sims** (faster than
+  old eager `v1 64x6` at 15.0 ms), and `v2 96x8` (1.57M params) runs at **16.0 ms / 400 sims**.
+
+Two V2 runs are registered in `zero_runs.conf` ready to launch: `v2_64` (`64x6`) and
+`v2_96` (`96x8`, BF16).
 
 ## Risks still live
 

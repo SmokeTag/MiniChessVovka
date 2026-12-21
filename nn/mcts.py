@@ -56,14 +56,29 @@ class Evaluator:
     in self-play.
     """
 
-    def __init__(self, net, device, batch_limit=None):
+    def __init__(self, net, device, batch_limit=None, amp=False, jit=True):
         import torch
         self.torch = torch
         self.net = net.eval()
         self.device = device
         self.batch_limit = batch_limit
+        self.amp = bool(amp) and str(device).startswith("cuda")
         self.calls = 0
         self.positions = 0
+        # Freeze + trace on CUDA to fold BatchNorm into Conv2d and cut Python kernel-launch
+        # overhead (measured ~1.7x faster at batch 16 on RTX 5070 Ti).
+        if jit and not self.amp and str(device).startswith("cuda"):
+            import warnings
+            try:
+                sample = torch.zeros(
+                    (16, rs.ENCODE_PLANES, rs.BOARD_SIZE, rs.BOARD_SIZE),
+                    dtype=torch.float32, device=device)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", DeprecationWarning)
+                    with torch.inference_mode():
+                        self.net = torch.jit.freeze(torch.jit.trace(self.net, sample))
+            except Exception:
+                pass
 
     def __call__(self, planes):
         torch = self.torch
@@ -72,16 +87,32 @@ class Evaluator:
             x = torch.from_numpy(planes).view(
                 n, rs.ENCODE_PLANES, rs.BOARD_SIZE, rs.BOARD_SIZE)
             x = x.to(self.device, non_blocking=True)
-            logits, values = self.net(x)
+            if self.amp:
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                    logits, values = self.net(x)
+            else:
+                logits, values = self.net(x)
             priors = logits.float().softmax(-1).reshape(-1).cpu().numpy()
             vals = values.float().reshape(-1).cpu().numpy()
         self.calls += 1
         self.positions += n
         return priors, vals
 
+def _new_tree(position, c_puct=DEFAULT_C_PUCT, fpu=None, fpu_reduction=None,
+              use_solver=None, use_eval_cache=None):
+    return rs.Mcts(
+        position,
+        c_puct=c_puct,
+        fpu=fpu,
+        fpu_reduction=fpu_reduction,
+        use_solver=use_solver,
+        use_eval_cache=use_eval_cache,
+    )
+
 def search(position, evaluator, simulations=DEFAULT_SIMULATIONS,
            batch=DEFAULT_BATCH, c_puct=DEFAULT_C_PUCT, time_limit=None,
-           tree=None, root_hook=None):
+           tree=None, root_hook=None, fpu=None, fpu_reduction=None,
+           use_solver=None, use_eval_cache=None):
     """Search a Rust GameState until the budget runs out and return the finished tree.
 
     The budget is whichever of `simulations` and `time_limit` is given; either may be
@@ -100,14 +131,11 @@ def search(position, evaluator, simulations=DEFAULT_SIMULATIONS,
     is terminal, or the batch stalled on a node already awaiting evaluation. Either way
     the loop must stop, or it spins.
 
-    **The stop condition is that the tree did not grow**, not that no simulation
-    happened. A descent ending on a terminal position backs up without producing work, so
-    a saturated tree -- one where every reachable leaf is already a resolved terminal --
-    keeps counting simulations forever while learning nothing: a won position under a
-    time budget spent its whole clock doing that and reported half a million simulations
-    on a 254-node tree. New nodes are the only evidence the search is still finding
-    anything, and while there are unexplored terminal children the node count still
-    climbs, so this stops later than the old condition rather than sooner.
+    Under a time-only budget (`simulations is None`), the stop condition is that the tree
+    did not grow (`tree.nodes == nodes_before`), so a saturated or solver-proven tree
+    stops immediately instead of spinning its clock. Under a fixed simulation budget,
+    it continues resolving in-place (zero GPU cost) until `simulations` is reached so
+    visit counts stay comparable and sharp on forced mates.
 
     `tree` continues a tree the caller has already re-rooted (see `Searcher`), in which
     case `position` is ignored. `root_hook` is called once, as soon as the root is
@@ -119,7 +147,8 @@ def search(position, evaluator, simulations=DEFAULT_SIMULATIONS,
     deadline = None if time_limit is None else time.monotonic() + time_limit
 
     if tree is None:
-        tree = rs.Mcts(position, c_puct)
+        tree = _new_tree(position, c_puct=c_puct, fpu=fpu, fpu_reduction=fpu_reduction,
+                         use_solver=use_solver, use_eval_cache=use_eval_cache)
     if root_hook is not None and tree.root_expanded:
         root_hook(tree)
         root_hook = None
@@ -136,6 +165,7 @@ def search(position, evaluator, simulations=DEFAULT_SIMULATIONS,
         want = batch if simulations is None else min(
             batch, max(1, simulations - tree.simulations))
         nodes_before = tree.nodes
+        sims_before = tree.simulations
         raw = tree.collect(want)
         if raw:
             # Zero-copy view of the bytes Rust just handed over; the array keeps them
@@ -145,12 +175,14 @@ def search(position, evaluator, simulations=DEFAULT_SIMULATIONS,
             if root_hook is not None and tree.root_expanded:
                 root_hook(tree)
                 root_hook = None
-        elif tree.nodes == nodes_before:
-            # No leaves to evaluate *and* not one new node: every line the tree can reach
-            # is a terminal it has already resolved. An empty batch alone is not that
-            # signal -- a descent ending on a terminal position backs up without
-            # producing work, and creates the node for it on the way.
-            break
+        else:
+            if simulations is None and tree.nodes == nodes_before:
+                # No leaves to evaluate *and* not one new node under a clock budget:
+                # every line is already resolved (terminal or solver-proven).
+                break
+            if tree.simulations == sims_before:
+                # Zero progress at all (e.g. terminal root or stalled batch).
+                break
     return tree
 
 class Searcher:
@@ -176,7 +208,8 @@ class Searcher:
 
     def __init__(self, evaluator, simulations=DEFAULT_SIMULATIONS, batch=DEFAULT_BATCH,
                  c_puct=DEFAULT_C_PUCT, time_limit=None,
-                 advance_depth=DEFAULT_ADVANCE_DEPTH, reuse=True):
+                 advance_depth=DEFAULT_ADVANCE_DEPTH, reuse=True,
+                 fpu=None, fpu_reduction=None, use_solver=None, use_eval_cache=None):
         self.evaluator = evaluator
         self.simulations = simulations
         self.batch = batch
@@ -184,6 +217,10 @@ class Searcher:
         self.time_limit = time_limit
         self.advance_depth = advance_depth
         self.reuse = reuse
+        self.fpu = fpu
+        self.fpu_reduction = fpu_reduction
+        self.use_solver = use_solver
+        self.use_eval_cache = use_eval_cache
         self.tree = None
         # Diagnostics: how often reuse actually happened and how many visits it saved.
         self.reused = 0
@@ -215,7 +252,9 @@ class Searcher:
             simulations=self.simulations if simulations is _UNSET else simulations,
             batch=self.batch, c_puct=self.c_puct,
             time_limit=self.time_limit if time_limit is _UNSET else time_limit,
-            tree=tree, root_hook=root_hook)
+            tree=tree, root_hook=root_hook,
+            fpu=self.fpu, fpu_reduction=self.fpu_reduction,
+            use_solver=self.use_solver, use_eval_cache=self.use_eval_cache)
         return self.tree
 
 def best_move(position, evaluator, **kwargs):

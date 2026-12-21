@@ -484,3 +484,65 @@ def test_a_saturated_tree_stops_instead_of_counting_forever():
                       tree=tree)
     assert out.simulations < 10, (
         "the driver kept asking a tree that had nothing left: %d passes" % out.simulations)
+
+
+def test_mcts_v2_solver_proves_mate_and_saves_evaluations():
+    """With MCTS-Solver enabled, finding a mate-in-1 marks the root proven, sets root
+    value to +1.0, and stops querying the evaluator on subsequent simulations."""
+    ev_v2 = Uniform()
+    tree_v2 = mcts.search(rs.from_fen(MATE_IN_ONE), ev_v2, simulations=600, batch=8,
+                          fpu=0.0, use_solver=True, use_eval_cache=False)
+    assert tree_v2.root_proven
+    assert tree_v2.value == pytest.approx(1.0)
+    assert ev_v2.positions < 50
+
+    # Same FPU with solver disabled: does not mark root proven and keeps spending evals
+    # on non-mate moves as sqrt(N) grows.
+    ev_v1 = Uniform()
+    tree_v1 = mcts.search(rs.from_fen(MATE_IN_ONE), ev_v1, simulations=600, batch=8,
+                          fpu=0.0, use_solver=False, use_eval_cache=False)
+    assert not tree_v1.root_proven
+    assert ev_v2.positions < ev_v1.positions
+
+
+def test_mcts_v2_eval_cache_hits_on_opening_transpositions():
+    """Per-search Zobrist eval cache avoids redundant evaluator calls on transpositions."""
+    ev_cached = Uniform()
+    tree_cached = mcts.search(opening(), ev_cached, simulations=600, batch=8, use_eval_cache=True)
+    assert tree_cached.simulations == 600
+    assert tree_cached.cache_hits > 0
+
+    ev_uncached = Uniform()
+    tree_uncached = mcts.search(opening(), ev_uncached, simulations=600, batch=8, use_eval_cache=False)
+    assert tree_uncached.cache_hits == 0
+    assert ev_cached.positions < ev_uncached.positions
+
+
+def test_mcts_v2_fpu_reduction_differs_from_legacy_fixed_zero():
+    """When the parent evaluation is negative, parent-relative FPU reduction concentrates
+    on the prior-favoured defense instead of exploring unvisited moves at Q=0.0."""
+    class LosingPrior:
+        def __init__(self):
+            self.calls = 0
+
+        def __call__(self, planes):
+            n = planes.size // rs.ENCODE_INPUT_SIZE
+            self.calls += 1
+            priors = np.full((n, rs.ACTION_SPACE), 1e-3, dtype=np.float32)
+            # Favour the first legal move of the opening strongly.
+            fav = rs.legal_action_indices(opening())[0]
+            priors[:, fav] = 0.6
+            # Root eval is -0.6; every child eval is +0.5 (so child Q from root is -0.5,
+            # better than parent's -0.6, yet worse than legacy FPU=0.0!).
+            val = -0.6 if self.calls == 1 else 0.5
+            return priors.reshape(-1), np.full(n, val, dtype=np.float32)
+
+    tree_red = mcts.search(opening(), LosingPrior(), simulations=20, batch=1,
+                           fpu_reduction=0.25, use_eval_cache=False)
+    tree_zero = mcts.search(opening(), LosingPrior(), simulations=20, batch=1,
+                            fpu=0.0, use_eval_cache=False)
+    top_red = max(v for _, v in tree_red.root_visits())
+    top_zero = max(v for _, v in tree_zero.root_visits())
+    assert top_red > top_zero, (
+        "FPU reduction should focus more visits on the defense than FPU=0 (%d vs %d)"
+        % (top_red, top_zero))

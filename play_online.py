@@ -61,6 +61,15 @@ def _parse_account_args():
     parser.add_argument('--account', default=None, help='Account tag for separate profile dirs')
     parser.add_argument('--auto', action='store_true')
     parser.add_argument('--games', type=int, default=None, help='Max number of games to play (auto mode)')
+    parser.add_argument('--rated', action='store_true', default=False, help='Play rated games (default: casual)')
+    parser.add_argument('--casual', dest='rated', action='store_false', help='Play casual games')
+    parser.add_argument('--engine', choices=['alphabeta', 'network'],
+                        default=os.getenv('MINICHESS_ENGINE', 'alphabeta'),
+                        help='Engine backend: alphabeta (default) or network (MCTS)')
+    parser.add_argument('--net-seconds', type=float, default=1.0,
+                        help='Think time in seconds per move for --engine network (default: 1.0)')
+    parser.add_argument('--checkpoint', default=None,
+                        help='Optional checkpoint path override for --engine network')
     args, _ = parser.parse_known_args()
     
     if not args.email or not args.password:
@@ -81,6 +90,10 @@ HEARTBEAT_FILE = Path(__file__).parent / f".bot_heartbeat{_acct_suffix}"
 
 EMAIL = _acct.email
 PASSWORD = _acct.password
+ENGINE_MODE = _acct.engine
+NET_SECONDS = _acct.net_seconds
+NET_CHECKPOINT = _acct.checkpoint
+RATED_MODE = _acct.rated
 
 CHROME_PATHS = [
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -1053,6 +1066,29 @@ def get_ai_move(gamestate, our_color, our_move_history=None, time_remaining=None
             print(f"   🔄 Move {format_move_for_print(move)} would create cycle of length {k} — avoiding")
         return would
     
+    if ENGINE_MODE == 'network':
+        think_s = NET_SECONDS
+        if time_remaining is not None and time_remaining < 60:
+            think_s = min(think_s, 0.3)
+        elif time_remaining is not None and time_remaining < 180:
+            think_s = min(think_s, 0.5)
+        try:
+            from nn import backend as nn_backend
+            if NET_CHECKPOINT:
+                nn_backend.load(NET_CHECKPOINT)
+            best_move, net_score = nn_backend.find_best_move_with_score(gamestate, seconds=think_s)
+            sims, nodes = nn_backend.last_search_stats()
+            if best_move and best_move in legal_moves:
+                if _would_cycle(best_move):
+                    for m in legal_moves:
+                        if not _would_create_move_cycle(our_move_history, m)[0]:
+                            print(f"   🎯 Fallback non-cycling (network): {format_move_for_print(m)}")
+                            return m, {**base_info, 'source': 'fallback_nocycle', 'score': net_score, 'depth': 0}
+                print(f"   🧠 Network move ({think_s:.2f}s, {sims} sims, {nodes} nodes): {format_move_for_print(best_move)}")
+                return best_move, {**base_info, 'source': 'network', 'score': net_score, 'depth': 0}
+        except Exception as e:
+            print(f"   ⚠️  Network engine error ({e}) — falling back to alpha-beta")
+
     search_depth = gamestate.ai_depth if hasattr(gamestate, 'ai_depth') else 8
     cache_key = (pos_hash, search_depth)
     cached = ai_module.move_cache.get(cache_key)
@@ -1570,7 +1606,7 @@ def auto_loop(page, max_games=None):
                 time.sleep(5)
                 continue
 
-        if not create_minihouse_game(page, rated=True):
+        if not create_minihouse_game(page, rated=RATED_MODE):
             print("   ❌ Failed to create game. Retrying in 30s...")
             time.sleep(30)
             continue

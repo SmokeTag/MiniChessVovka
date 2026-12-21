@@ -27,27 +27,48 @@
 //! found too. Everything unreachable from the new root is dropped, which is what keeps
 //! the flat `Vec`s from growing without bound over a game.
 
+use std::collections::HashMap;
+
 use crate::encode;
 use crate::gamestate::GameState;
 use crate::types::*;
 
 pub const NO_NODE: u32 = u32::MAX;
 
-/// Prior mass given to a child that has never been visited. AlphaZero's original choice
-/// is 0 -- neutral -- which is what this is; a first-play-urgency reduction relative to
-/// the parent is the usual refinement and belongs with tuning, not with correctness.
+/// Legacy fixed FPU (0.0 = neutral). Used when `fpu_reduction` is `None`.
 pub const DEFAULT_FPU: f32 = 0.0;
+/// Parent-relative FPU reduction (LC0 / KataGo / CrazyAra):
+/// unvisited children receive `Q_parent - fpu_reduction * sqrt(visited_policy_mass)`.
+pub const DEFAULT_FPU_REDUCTION: f32 = 0.25;
 pub const DEFAULT_C_PUCT: f32 = 1.5;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Proven {
+    Unknown,
+    /// Side to move at this node has a forced checkmate win.
+    Win,
+    /// Side to move at this node is checkmated against best play.
+    Loss,
+}
 
 #[derive(Clone, Copy)]
 pub struct Config {
     pub c_puct: f32,
     pub fpu: f32,
+    pub fpu_reduction: Option<f32>,
+    pub use_solver: bool,
+    pub use_eval_cache: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { c_puct: DEFAULT_C_PUCT, fpu: DEFAULT_FPU }
+        Config {
+            c_puct: DEFAULT_C_PUCT,
+            fpu: DEFAULT_FPU,
+            fpu_reduction: Some(DEFAULT_FPU_REDUCTION),
+            use_solver: true,
+            use_eval_cache: true,
+        }
     }
 }
 
@@ -69,6 +90,10 @@ pub struct Node {
     pub pending: bool,
     /// Some(v) when the position is over: v is the result for the side to move here.
     pub terminal: Option<f32>,
+    /// Exact game-theoretic mate verdict (path-independent, survives tree reuse).
+    pub proven: Proven,
+    /// Plies to mate when `proven != Unknown` (0 at checkmate).
+    pub proven_ply: u16,
 }
 
 impl Node {
@@ -82,9 +107,14 @@ impl Node {
             expanded: false,
             pending: false,
             terminal: None,
+            proven: Proven::Unknown,
+            proven_ply: 0,
         }
     }
 }
+
+/// Key for the per-search transposition evaluation cache: everything `encode_position` reads.
+type EvalCacheKey = (u64, u32, u8);
 
 /// A leaf waiting for the network. `moves` is carried rather than recomputed: expanding
 /// it later would otherwise mean walking back down to the position to regenerate them.
@@ -93,6 +123,7 @@ pub struct Pending {
     pub path: Vec<u32>,
     pub moves: Vec<Move>,
     pub side: Color,
+    pub cache_key: EvalCacheKey,
 }
 
 pub struct Mcts {
@@ -101,8 +132,10 @@ pub struct Mcts {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
     pending: Vec<Pending>,
+    eval_cache: HashMap<EvalCacheKey, (Vec<f32>, f32)>,
     cfg: Config,
     simulations: usize,
+    cache_hits: usize,
 }
 
 impl Mcts {
@@ -118,23 +151,43 @@ impl Mcts {
             nodes: vec![Node::new()],
             edges: Vec::new(),
             pending: Vec::new(),
+            eval_cache: HashMap::new(),
             cfg,
             simulations: 0,
+            cache_hits: 0,
         };
         // The root needs its terminal verdict like any other node. Only child nodes get
         // one during a descent, so without this a search started from a finished game
         // expands a node with no edges and every later descent selects out of an empty
         // range.
-        tree.nodes[0].terminal = Self::terminal_value(&mut tree.scratch);
+        let term = Self::terminal_value(&mut tree.scratch);
+        tree.nodes[0].terminal = term;
+        if term == Some(-1.0) {
+            tree.nodes[0].proven = Proven::Loss;
+            tree.nodes[0].proven_ply = 0;
+        }
         tree
+    }
+
+    #[inline]
+    fn cache_key(gs: &GameState) -> EvalCacheKey {
+        (gs.hash, gs.ply, gs.repetition_count().min(3) as u8)
     }
 
     pub fn root_is_terminal(&self) -> bool {
         self.nodes[0].terminal.is_some()
     }
 
+    pub fn root_is_proven(&self) -> bool {
+        self.cfg.use_solver && self.nodes[0].proven != Proven::Unknown
+    }
+
     pub fn simulations(&self) -> usize {
         self.simulations
+    }
+
+    pub fn cache_hits(&self) -> usize {
+        self.cache_hits
     }
 
     pub fn pending_count(&self) -> usize {
@@ -153,7 +206,8 @@ impl Mcts {
         None
     }
 
-    /// PUCT: argmax over Q + c_puct * P * sqrt(N_parent) / (1 + N_child).
+    /// PUCT: argmax over Q + c_puct * P * sqrt(N_parent) / (1 + N_child),
+    /// with parent-relative FPU reduction and MCTS-Solver mate steering.
     ///
     /// A child's statistics are in the *child's* frame, so Q as the parent sees it is
     /// their negation. Virtual loss is added to the child's visit count and to its score,
@@ -162,21 +216,106 @@ impl Mcts {
     fn select(&self, node: u32) -> u32 {
         let n = &self.nodes[node as usize];
         debug_assert!(n.edge_len > 0, "selecting out of an expanded node with no moves");
+        let start = n.edge_start;
+        let end = start + n.edge_len;
+
+        if self.cfg.use_solver {
+            // 1. If any child is a proven loss for the opponent, we have a forced mate:
+            //    pick the shortest mate (tie-break by visits).
+            let mut win_edge: Option<(u32, u16, u32)> = None;
+            let mut all_losing = true;
+            let mut longest_loss: Option<(u32, u16, u32)> = None;
+
+            for i in start..end {
+                let e = &self.edges[i as usize];
+                if e.child == NO_NODE {
+                    all_losing = false;
+                    continue;
+                }
+                let c = &self.nodes[e.child as usize];
+                match c.proven {
+                    Proven::Loss => {
+                        let cand = (i, c.proven_ply, c.visits);
+                        let better = match win_edge {
+                            None => true,
+                            Some((_, best_ply, best_v)) => {
+                                cand.1 < best_ply || (cand.1 == best_ply && cand.2 > best_v)
+                            }
+                        };
+                        if better {
+                            win_edge = Some(cand);
+                        }
+                        all_losing = false;
+                    }
+                    Proven::Win => {
+                        let cand = (i, c.proven_ply, c.visits);
+                        let better = match longest_loss {
+                            None => true,
+                            Some((_, best_ply, best_v)) => {
+                                cand.1 > best_ply || (cand.1 == best_ply && cand.2 > best_v)
+                            }
+                        };
+                        if better {
+                            longest_loss = Some(cand);
+                        }
+                    }
+                    Proven::Unknown => {
+                        all_losing = false;
+                    }
+                }
+            }
+            if let Some((idx, _, _)) = win_edge {
+                return idx;
+            }
+            if all_losing {
+                if let Some((idx, _, _)) = longest_loss {
+                    return idx;
+                }
+            }
+        }
+
         let parent_n = (n.visits + n.virtual_loss).max(1) as f32;
         let sqrt_parent = parent_n.sqrt();
 
-        let mut best = n.edge_start;
+        let unvisited_q = match self.cfg.fpu_reduction {
+            Some(red) => {
+                let q_parent = if n.visits > 0 {
+                    (n.value_sum / n.visits as f64) as f32
+                } else {
+                    0.0
+                };
+                let mut visited_policy = 0.0f32;
+                for i in start..end {
+                    let e = &self.edges[i as usize];
+                    if e.child != NO_NODE {
+                        let c = &self.nodes[e.child as usize];
+                        if c.visits + c.virtual_loss > 0 {
+                            visited_policy += e.prior;
+                        }
+                    }
+                }
+                (q_parent - red * visited_policy.sqrt()).clamp(-1.0, 1.0)
+            }
+            None => self.cfg.fpu,
+        };
+
+        let mut best = start;
         let mut best_score = f32::NEG_INFINITY;
 
-        for i in n.edge_start..n.edge_start + n.edge_len {
+        for i in start..end {
             let e = &self.edges[i as usize];
             let (q, child_n) = if e.child == NO_NODE {
-                (self.cfg.fpu, 0u32)
+                (unvisited_q, 0u32)
             } else {
                 let c = &self.nodes[e.child as usize];
+                // Skip proven blunders (child is a forced win for opponent) since we
+                // already know at least one non-losing move exists.
+                if self.cfg.use_solver && c.proven == Proven::Win {
+                    continue;
+                }
                 let visits = c.visits + c.virtual_loss;
                 if visits == 0 {
-                    (self.cfg.fpu, 0)
+                    (unvisited_q, 0)
                 } else {
                     let w = c.value_sum + c.virtual_loss as f64;
                     (-(w / visits as f64) as f32, visits)
@@ -194,10 +333,62 @@ impl Mcts {
 
     fn backup(&mut self, path: &[u32], leaf_value: f32) {
         let mut v = leaf_value;
-        for &node in path.iter().rev() {
-            let n = &mut self.nodes[node as usize];
-            n.visits += 1;
-            n.value_sum += v as f64;
+        let len = path.len();
+        for idx in (0..len).rev() {
+            let node = path[idx];
+            {
+                let n = &mut self.nodes[node as usize];
+                n.visits += 1;
+                n.value_sum += v as f64;
+            }
+            if self.cfg.use_solver && idx + 1 < len {
+                let child = path[idx + 1];
+                let (cp, cply) = {
+                    let c = &self.nodes[child as usize];
+                    (c.proven, c.proven_ply)
+                };
+                match cp {
+                    Proven::Loss => {
+                        let ply = cply.saturating_add(1);
+                        let n = &mut self.nodes[node as usize];
+                        if n.proven != Proven::Win || ply < n.proven_ply {
+                            n.proven = Proven::Win;
+                            n.proven_ply = ply;
+                        }
+                    }
+                    Proven::Win => {
+                        let (expanded, start, elen, cur_proven) = {
+                            let n = &self.nodes[node as usize];
+                            (n.expanded, n.edge_start, n.edge_len, n.proven)
+                        };
+                        if expanded && elen > 0 && cur_proven == Proven::Unknown {
+                            let mut all_win = true;
+                            let mut max_ply = 0u16;
+                            for ei in start..start + elen {
+                                let cidx = self.edges[ei as usize].child;
+                                if cidx == NO_NODE {
+                                    all_win = false;
+                                    break;
+                                }
+                                let c = &self.nodes[cidx as usize];
+                                if c.proven != Proven::Win {
+                                    all_win = false;
+                                    break;
+                                }
+                                if c.proven_ply > max_ply {
+                                    max_ply = c.proven_ply;
+                                }
+                            }
+                            if all_win {
+                                let n = &mut self.nodes[node as usize];
+                                n.proven = Proven::Loss;
+                                n.proven_ply = max_ply.saturating_add(1);
+                            }
+                        }
+                    }
+                    Proven::Unknown => {}
+                }
+            }
             v = -v;
         }
         self.simulations += 1;
@@ -216,23 +407,43 @@ impl Mcts {
         }
     }
 
-    /// Descend until a batch of `max_leaves` unevaluated positions has been collected,
-    /// resolving terminal positions in place. Returns their encoded planes, one
-    /// `encode::INPUT_SIZE` block each, in the order `expand` must answer them.
+    /// Expand a node directly from cached normalized priors (same move order as `moves`).
+    fn expand_from_cached(&mut self, node: u32, moves: &[Move], side: Color,
+                          priors: &[f32]) -> bool {
+        if priors.len() != moves.len() {
+            return false;
+        }
+        let start = self.edges.len() as u32;
+        for (&mv, &prior) in moves.iter().zip(priors.iter()) {
+            let Some(action) = encode::move_to_index(mv, side) else {
+                self.edges.truncate(start as usize);
+                return false;
+            };
+            self.edges.push(Edge { action: action as u32, mv, prior, child: NO_NODE });
+        }
+        let n = &mut self.nodes[node as usize];
+        n.edge_start = start;
+        n.edge_len = moves.len() as u32;
+        n.expanded = true;
+        n.pending = false;
+        true
+    }
+
+    /// Descend until `max_leaves` simulations have been collected or resolved in place
+    /// (terminal verdicts, proven solver nodes, or transposition cache hits). Returns the
+    /// encoded planes for leaves needing the network, in the order `expand` must answer them.
     pub fn collect(&mut self, max_leaves: usize) -> Vec<f32> {
         let mut out = Vec::with_capacity(max_leaves * encode::INPUT_SIZE);
-        if self.root_is_terminal() {
+        if self.root_is_terminal() || max_leaves == 0 {
             return out;
         }
 
-        // A descent that ends on a terminal position backs up without adding to the
-        // batch, so `pending.len()` is not on its own a guarantee of progress: a node
-        // whose every move ends the game would loop here forever. The budget bounds the
-        // work per call instead. Simulations still accumulate, so the caller's own
-        // "have I run enough" condition is what ends the search.
+        // Bound total work per call (both queued leaves and in-place resolutions) so we
+        // never overshoot a simulation cap and never spin on a saturated tree.
+        let mut sims_done = 0usize;
         let mut budget = max_leaves.saturating_mul(4) + 32;
 
-        while self.pending.len() < max_leaves && budget > 0 {
+        while self.pending.len() + sims_done < max_leaves && budget > 0 {
             budget -= 1;
             let mut path = vec![0u32];
             let mut node = 0u32;
@@ -243,6 +454,10 @@ impl Mcts {
                 let current = &self.nodes[node as usize];
                 if let Some(v) = current.terminal {
                     resolved = Some(v);
+                    break;
+                }
+                if self.cfg.use_solver && node != 0 && current.proven != Proven::Unknown {
+                    resolved = Some(if current.proven == Proven::Win { 1.0 } else { -1.0 });
                     break;
                 }
                 if current.pending {
@@ -270,8 +485,13 @@ impl Mcts {
                     path.push(node);
                     // A new node's terminal status is decided once, here, and never
                     // costs the network an evaluation.
-                    self.nodes[node as usize].terminal = Self::terminal_value(&mut self.scratch);
-                    if let Some(v) = self.nodes[node as usize].terminal {
+                    let term = Self::terminal_value(&mut self.scratch);
+                    self.nodes[node as usize].terminal = term;
+                    if let Some(v) = term {
+                        if v == -1.0 {
+                            self.nodes[node as usize].proven = Proven::Loss;
+                            self.nodes[node as usize].proven_ply = 0;
+                        }
                         resolved = Some(v);
                     }
                     break;
@@ -284,15 +504,37 @@ impl Mcts {
 
             if let Some(v) = resolved {
                 self.backup(&path, v);
+                sims_done += 1;
             } else if !stalled {
                 let moves = self.scratch.get_legal_moves_vec();
                 let side = self.scratch.current_turn;
-                let at = out.len();
-                out.resize(at + encode::INPUT_SIZE, 0.0);
-                encode::encode_position_into(&self.scratch, &mut out[at..]);
-                self.nodes[node as usize].pending = true;
-                self.apply_virtual_loss(&path);
-                self.pending.push(Pending { node, path, moves, side });
+                let key = Self::cache_key(&self.scratch);
+                let cached = if self.cfg.use_eval_cache {
+                    self.eval_cache.get(&key).cloned()
+                } else {
+                    None
+                };
+                if let Some((priors, val)) = cached {
+                    if self.expand_from_cached(node, &moves, side, &priors) {
+                        self.cache_hits += 1;
+                        self.backup(&path, val);
+                        sims_done += 1;
+                    } else {
+                        let at = out.len();
+                        out.resize(at + encode::INPUT_SIZE, 0.0);
+                        encode::encode_position_into(&self.scratch, &mut out[at..]);
+                        self.nodes[node as usize].pending = true;
+                        self.apply_virtual_loss(&path);
+                        self.pending.push(Pending { node, path, moves, side, cache_key: key });
+                    }
+                } else {
+                    let at = out.len();
+                    out.resize(at + encode::INPUT_SIZE, 0.0);
+                    encode::encode_position_into(&self.scratch, &mut out[at..]);
+                    self.nodes[node as usize].pending = true;
+                    self.apply_virtual_loss(&path);
+                    self.pending.push(Pending { node, path, moves, side, cache_key: key });
+                }
             }
 
             for _ in 0..depth {
@@ -353,6 +595,11 @@ impl Mcts {
                 for e in &mut self.edges[start as usize..] {
                     e.prior = uniform;
                 }
+            }
+
+            if self.cfg.use_eval_cache {
+                let norm: Vec<f32> = self.edges[start as usize..].iter().map(|e| e.prior).collect();
+                self.eval_cache.insert(leaf.cache_key, (norm, values[i]));
             }
 
             {
@@ -494,6 +741,8 @@ impl Mcts {
                 expanded: n.expanded,
                 pending: false,
                 terminal: n.terminal,
+                proven: n.proven,
+                proven_ply: n.proven_ply,
             });
         }
         self.nodes = nodes;
@@ -535,6 +784,13 @@ impl Mcts {
         self.root.set_search_root();
         self.scratch = self.root.clone();
         self.rebase(found);
+        // Drop eval cache entries from plies we can no longer reach so memory stays bounded.
+        let min_ply = self.root.ply;
+        if self.eval_cache.len() > 200_000 {
+            self.eval_cache.clear();
+        } else {
+            self.eval_cache.retain(|&(_, ply, _), _| ply >= min_ply);
+        }
         // The budget the caller sets is work this search does, not work it inherited:
         // "400 simulations" has to mean the same thing on the first move of a game as on
         // the fortieth, or a measurement stops being one. `root_visits()` is the total.
@@ -579,15 +835,84 @@ impl Mcts {
             .collect()
     }
 
-    /// The most-visited root move. Visit count, not value: it is the statistic the whole
-    /// search concentrates, and it is what AlphaZero's policy target is built from.
+    /// The best root move. With the solver enabled: shortest proven mate if one exists,
+    /// otherwise the most-visited move that is not a proven loss (or longest resistance
+    /// if every move is a proven loss). Without it: most-visited root move.
     pub fn best_move(&self) -> Option<Move> {
-        self.root_moves().into_iter().max_by_key(|&(_, v)| v).map(|(m, _)| m)
+        let root = &self.nodes[0];
+        if root.edge_len == 0 {
+            return None;
+        }
+        if !self.cfg.use_solver {
+            return self.root_moves().into_iter().max_by_key(|&(_, v)| v).map(|(m, _)| m);
+        }
+
+        let start = root.edge_start;
+        let end = start + root.edge_len;
+        let mut best_win: Option<(Move, u16, u32)> = None;
+        let mut best_unknown: Option<(Move, u32)> = None;
+        let mut best_loss: Option<(Move, u16, u32)> = None;
+
+        for i in start..end {
+            let e = &self.edges[i as usize];
+            if e.child == NO_NODE {
+                if best_unknown.is_none() {
+                    best_unknown = Some((e.mv, 0));
+                }
+                continue;
+            }
+            let c = &self.nodes[e.child as usize];
+            match c.proven {
+                Proven::Loss => {
+                    let cand = (e.mv, c.proven_ply, c.visits);
+                    let better = match best_win {
+                        None => true,
+                        Some((_, bp, bv)) => cand.1 < bp || (cand.1 == bp && cand.2 > bv),
+                    };
+                    if better {
+                        best_win = Some(cand);
+                    }
+                }
+                Proven::Unknown => {
+                    let better = match best_unknown {
+                        None => true,
+                        Some((_, bv)) => c.visits > bv,
+                    };
+                    if better {
+                        best_unknown = Some((e.mv, c.visits));
+                    }
+                }
+                Proven::Win => {
+                    let cand = (e.mv, c.proven_ply, c.visits);
+                    let better = match best_loss {
+                        None => true,
+                        Some((_, bp, bv)) => cand.1 > bp || (cand.1 == bp && cand.2 > bv),
+                    };
+                    if better {
+                        best_loss = Some(cand);
+                    }
+                }
+            }
+        }
+        if let Some((m, _, _)) = best_win {
+            return Some(m);
+        }
+        if let Some((m, _)) = best_unknown {
+            return Some(m);
+        }
+        best_loss.map(|(m, _, _)| m)
     }
 
     /// The root's own value, in the frame of the side to move there.
     pub fn root_value(&self) -> f32 {
         let root = &self.nodes[0];
+        if self.cfg.use_solver {
+            match root.proven {
+                Proven::Win => return 1.0,
+                Proven::Loss => return -1.0,
+                Proven::Unknown => {}
+            }
+        }
         if root.visits == 0 {
             0.0
         } else {
@@ -601,5 +926,88 @@ impl Mcts {
 
     pub fn root_position(&self) -> &GameState {
         &self.root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fen;
+
+    fn run_uniform(gs: &GameState, sims: usize, batch: usize, cfg: Config, val: f32) -> (Mcts, usize) {
+        let mut tree = Mcts::new(gs, cfg);
+        let mut gpu_evals = 0usize;
+        while tree.simulations() < sims {
+            let want = batch.min(sims - tree.simulations());
+            let before = tree.simulations();
+            let planes = tree.collect(want);
+            let n = planes.len() / encode::INPUT_SIZE;
+            if n > 0 {
+                gpu_evals += n;
+                let priors = vec![1.0f32 / encode::ACTION_SPACE as f32; n * encode::ACTION_SPACE];
+                let values = vec![val; n];
+                tree.expand(&priors, &values).unwrap();
+            } else if tree.simulations() == before {
+                break;
+            }
+        }
+        (tree, gpu_evals)
+    }
+
+    #[test]
+    fn solver_proves_mate_in_one_and_stops_querying_gpu() {
+        let gs = fen::from_fen("k5/6/1K4/6/6/5R w").unwrap();
+        let (tree, gpu_evals) = run_uniform(&gs, 300, 8, Config::default(), 0.0);
+        assert!(tree.root_is_proven());
+        assert_eq!(tree.nodes[0].proven, Proven::Win);
+        assert_eq!(tree.nodes[0].proven_ply, 1);
+        assert_eq!(tree.root_value(), 1.0);
+        assert!(gpu_evals < 50, "solver should stop querying GPU once mate is found, got {}", gpu_evals);
+        let mv = tree.best_move().unwrap();
+        let mut after = gs.clone();
+        after.make_ai_move(mv);
+        assert!(after.get_legal_moves_vec().is_empty() && after.side_to_move_in_check());
+    }
+
+    #[test]
+    fn fpu_reduction_focuses_on_defense_when_losing() {
+        // With a negative parent value (-0.7), legacy FPU=0 makes every unvisited move look
+        // +0.7 better than a visited move at -0.5. Parent-relative FPU reduction keeps
+        // unvisited moves below -0.7, so the search focuses on the prior-favoured defense.
+        let mut gs = GameState::new();
+        gs.setup_initial_board();
+        let mut tree = Mcts::new(&gs, Config::default());
+        let planes = tree.collect(1);
+        assert_eq!(planes.len(), encode::INPUT_SIZE);
+        let moves = gs.get_legal_moves_vec();
+        let fav_idx = encode::move_to_index(moves[0], gs.current_turn).unwrap();
+        let mut priors = vec![0.001f32; encode::ACTION_SPACE];
+        priors[fav_idx] = 0.8;
+        tree.expand(&priors, &[-0.7]).unwrap();
+
+        // First child descent picks fav_idx; give it child value +0.5 (so Q_parent = -0.5,
+        // better than parent's -0.7!).
+        let _ = tree.collect(1);
+        let flat = vec![1.0f32 / encode::ACTION_SPACE as f32; encode::ACTION_SPACE];
+        tree.expand(&flat, &[0.5]).unwrap();
+
+        // Next selection under FPU reduction MUST revisit moves[0] (Q = -0.5 vs unvisited <= -0.7),
+        // whereas legacy FPU=0 would immediately abandon moves[0] for an unvisited move at Q = 0.0.
+        let next_edge = tree.select(0);
+        assert_eq!(tree.edges[next_edge as usize].mv, moves[0]);
+    }
+
+    #[test]
+    fn eval_cache_saves_gpu_calls_on_transpositions() {
+        let mut gs = GameState::new();
+        gs.setup_initial_board();
+        let (tree_cached, evals_cached) = run_uniform(&gs, 600, 8, Config::default(), 0.0);
+        let mut no_cache = Config::default();
+        no_cache.use_eval_cache = false;
+        let (_tree_uncached, evals_uncached) = run_uniform(&gs, 600, 8, no_cache, 0.0);
+        assert_eq!(tree_cached.simulations(), 600);
+        assert!(tree_cached.cache_hits() > 0, "expected transposition hits in 600 opening sims");
+        assert!(evals_cached < evals_uncached,
+            "cache should reduce GPU evals ({} vs {})", evals_cached, evals_uncached);
     }
 }

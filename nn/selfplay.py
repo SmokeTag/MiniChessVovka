@@ -59,6 +59,7 @@ TEMP_PLIES = 12
 
 DEFAULT_SIMS = 400
 DEFAULT_BATCH = 128
+DEFAULT_CONCURRENT = 1
 PLY_LIMIT = 200
 
 # Every game starting from the initial position funnels a run into a handful of lines.
@@ -212,6 +213,7 @@ def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
             "ply": int(gs.ply),
             "ply_limit": int(gs.ply_limit),
             "reps": int(gs.repetition_count()),
+            "q": float(tree.value),
             "visits": [[int(rs.move_to_action_index(gs, m)), float(p)]
                        for m, p in zip(moves, target) if p > 0] if full else [],
             "n_legal": len(legal_moves),
@@ -228,6 +230,170 @@ def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
         # canonicalised to the side to move, so the sign follows the same flip.
         rec["z"] = result_white if rec["turn"] == "w" else -result_white
     return pending, result_white
+
+
+class _GameSlot:
+    __slots__ = ("gs", "tree", "pending", "fen", "turn", "legal_moves",
+                 "budget", "full", "noise_applied")
+
+    def __init__(self, gs):
+        self.gs = gs
+        self.tree = None
+        self.pending = []
+        self.fen = ""
+        self.turn = "w"
+        self.legal_moves = []
+        self.budget = 0
+        self.full = True
+        self.noise_applied = False
+
+
+def play_games_batched(evaluator, rs, rng, claim_fn, on_finished, concurrent,
+                       sims, batch, alpha, eps, temp_plies,
+                       opening_plies=OPENING_PLIES, full_sims=0, full_frac=0.0):
+    """Play games concurrently so one GPU call evaluates leaves across many independent trees.
+
+    Instead of cranking intra-tree `batch=128` (which dilutes a 200-sim search via virtual
+    loss across almost every legal move), each tree runs with a small `batch` (e.g. 4-8)
+    and `concurrent` games (e.g. 32) are batched together into one GPU forward pass.
+    """
+    from nn import mcts
+
+    leaf_bytes = rs.ENCODE_INPUT_SIZE * 4
+    act_space = rs.ACTION_SPACE
+
+    def finish_game(slot, result_white):
+        for rec in slot.pending:
+            rec["z"] = result_white if rec["turn"] == "w" else -result_white
+        on_finished(slot.pending, result_white)
+
+    def prepare_move(slot):
+        """Advance slot to its next search, or finalize the game and return False."""
+        gs = slot.gs
+        if gs.check_game_over() or gs.is_terminal_draw():
+            if gs.checkmate:
+                res = -1.0 if gs.current_turn == "w" else 1.0
+            else:
+                res = 0.0
+            finish_game(slot, res)
+            return False
+        legal = gs.get_all_legal_moves()
+        if not legal:
+            finish_game(slot, 0.0)
+            return False
+
+        slot.fen = rs.to_fen(gs)
+        slot.turn = gs.current_turn
+        slot.legal_moves = legal
+        capped = full_sims > 0
+        slot.full = (not capped) or (rng.random() < full_frac)
+        slot.budget = full_sims if (capped and slot.full) else sims
+
+        if slot.tree is None or slot.tree.advance_to(gs, mcts.DEFAULT_ADVANCE_DEPTH) is None:
+            slot.tree = mcts._new_tree(gs, c_puct=mcts.DEFAULT_C_PUCT)
+        slot.noise_applied = False
+        if slot.tree.root_expanded:
+            _apply_root_noise(slot.tree, rng, alpha, eps)
+            slot.noise_applied = True
+        return True
+
+    def commit_move(slot):
+        """Record the completed move, play it on `slot.gs`, and prepare the next move."""
+        tree = slot.tree
+        gs = slot.gs
+        entries = tree.root_visits() if hasattr(tree, "root_visits") else tree.root_moves()
+        if not entries:
+            finish_game(slot, 0.0)
+            return False
+        moves = [m for m, _ in entries]
+        counts = np.array([c for _, c in entries], dtype=np.float64)
+        if counts.sum() == 0:
+            counts = np.ones_like(counts)
+        target = counts / counts.sum()
+        slot.pending.append({
+            "fen": slot.fen,
+            "turn": slot.turn,
+            "ply": int(gs.ply),
+            "ply_limit": int(gs.ply_limit),
+            "reps": int(gs.repetition_count()),
+            "q": float(tree.value),
+            "visits": [[int(rs.move_to_action_index(gs, m)), float(p)]
+                       for m, p in zip(moves, target) if p > 0] if slot.full else [],
+            "n_legal": len(slot.legal_moves),
+        })
+        if gs.ply < temp_plies:
+            pick = rng.choice(len(moves), p=target)
+        else:
+            pick = int(counts.argmax())
+        gs.make_move(moves[pick])
+        return prepare_move(slot)
+
+    def spawn_slot():
+        while claim_fn():
+            slot = _GameSlot(opening_state(rs, rng, opening_plies))
+            if prepare_move(slot):
+                return slot
+        return None
+
+    slots = []
+    for _ in range(max(1, concurrent)):
+        s = spawn_slot()
+        if s is None:
+            break
+        slots.append(s)
+
+    while slots:
+        collected = []
+        alive = []
+        for slot in slots:
+            while True:
+                if slot.tree.simulations >= slot.budget:
+                    if not commit_move(slot):
+                        slot = spawn_slot()
+                        if slot is None:
+                            break
+                    continue
+                want = min(batch, max(1, slot.budget - slot.tree.simulations))
+                sims_before = slot.tree.simulations
+                raw = slot.tree.collect(want)
+                if raw:
+                    n_leaves = len(raw) // leaf_bytes
+                    collected.append((slot, raw, n_leaves))
+                    alive.append(slot)
+                    break
+                if slot.tree.simulations == sims_before:
+                    # Zero progress possible (terminal/saturated): commit this move now.
+                    if not commit_move(slot):
+                        slot = spawn_slot()
+                        if slot is None:
+                            break
+        slots = alive
+
+        if not collected:
+            continue
+
+        if len(collected) == 1:
+            planes = np.frombuffer(collected[0][1], dtype=np.float32)
+        else:
+            planes = np.concatenate([np.frombuffer(r, dtype=np.float32) for _, r, _ in collected])
+        priors, values = evaluator(planes)
+
+        offset = 0
+        next_slots = []
+        for slot, _raw, n_leaves in collected:
+            p_slice = priors[offset * act_space:(offset + n_leaves) * act_space]
+            v_slice = values[offset:offset + n_leaves]
+            offset += n_leaves
+            slot.tree.expand(p_slice, v_slice)
+            if not slot.noise_applied and slot.tree.root_expanded:
+                _apply_root_noise(slot.tree, rng, alpha, eps)
+                slot.noise_applied = True
+            if slot.tree.simulations >= slot.budget:
+                if not commit_move(slot):
+                    slot = spawn_slot()
+            if slot is not None:
+                next_slots.append(slot)
+        slots = next_slots
 
 
 # How many games are left in this batch, and how many have finished -- shared by every
@@ -299,7 +465,7 @@ def _claim_game():
 
 def _worker(task):
     (wid, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed, device,
-     opening_plies, full_sims, full_frac) = task
+     opening_plies, full_sims, full_frac, concurrent, amp, channels, blocks, arch) = task
     import torch
     import minichess_engine as rs
     from nn import mcts
@@ -312,11 +478,11 @@ def _worker(task):
         net, _meta = load_checkpoint(ckpt, device=device)
     else:
         # Iteration 0 of a zero run: the weights are random and that is the point.
-        net = MinihouseNet().to(device)
-    evaluator = mcts.Evaluator(net, device)
+        net = MinihouseNet(channels=channels, blocks=blocks, arch=arch).to(device)
+    evaluator = mcts.Evaluator(net, device, amp=amp)
 
     shard = os.path.join(out_dir, "shard_%04d.jsonl" % wid)
-    written = plies = played = targets = 0
+    state = {"written": 0, "plies": 0, "played": 0, "targets": 0}
     wins = {"w": 0, "b": 0, "d": 0}
     # How decided the search was, summed over positions. Free: the visit distribution is
     # already computed for the policy target, and this is the one number that says
@@ -325,41 +491,52 @@ def _worker(task):
     sharp = {"maxp": 0.0, "entropy": 0.0, "uniform": 0.0}
     started = time.time()
     with open(shard, "w") as fh:
-        while _claim_game():
-            played += 1
-            recs, res = play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
-                                  opening_plies, full_sims, full_frac)
+        def record_game(recs, res):
+            state["played"] += 1
             for rec in recs:
                 fh.write(json.dumps(rec) + "\n")
             fh.flush()
-            written += len(recs)
-            plies += len(recs)
+            state["written"] += len(recs)
+            state["plies"] += len(recs)
             for rec in recs:
                 # Sharpness is a property of the policy targets, so a value-only record
                 # (empty `visits`) counts for none of it.
                 ps = np.array([p for _, p in rec["visits"]], dtype=np.float64)
                 if ps.size:
-                    targets += 1
+                    state["targets"] += 1
                     sharp["maxp"] += float(ps.max())
                     sharp["entropy"] += float(-(ps * np.log(ps)).sum())
                     sharp["uniform"] += float(np.log(max(1, rec["n_legal"])))
             wins["w" if res > 0 else "b" if res < 0 else "d"] += 1
             _record_done()
-    return {"worker": wid, "games": played, "records": written, "plies": plies,
-            "targets": targets, "wins": wins, "sharp": sharp,
-            "seconds": time.time() - started}
+
+        if concurrent > 1:
+            play_games_batched(
+                evaluator, rs, rng, _claim_game, record_game, concurrent,
+                sims, batch, alpha, eps, temp_plies,
+                opening_plies=opening_plies, full_sims=full_sims, full_frac=full_frac,
+            )
+        else:
+            while _claim_game():
+                recs, res = play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
+                                      opening_plies, full_sims, full_frac)
+                record_game(recs, res)
+    return {"worker": wid, "games": state["played"], "records": state["written"],
+            "plies": state["plies"], "targets": state["targets"], "wins": wins,
+            "sharp": sharp, "seconds": time.time() - started}
 
 
 def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, seed, device,
              progress_every=PROGRESS_EVERY, opening_plies=OPENING_PLIES,
-             full_sims=0, full_frac=0.0):
+             full_sims=0, full_frac=0.0, concurrent=DEFAULT_CONCURRENT, amp=False,
+             channels=64, blocks=6, arch="v1"):
     out_dir = paths.subdir("selfplay", name)
     # The even split only decides how many workers are worth starting -- each one then
     # claims games from a shared pile (`_claim_game`) rather than owning a slice, so a
     # fast worker absorbs a slow one's remainder instead of finishing early and idling.
     per = [games // workers + (1 if i < games % workers else 0) for i in range(workers)]
     tasks = [(i, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed + i * 7919, device,
-              opening_plies, full_sims, full_frac)
+              opening_plies, full_sims, full_frac, concurrent, amp, channels, blocks, arch)
              for i in range(workers) if per[i] > 0]
 
     started = time.time()
@@ -435,6 +612,10 @@ def main():
     ap.add_argument("--checkpoint", default=None, help="omit for random init (iteration 0)")
     ap.add_argument("--sims", type=int, default=DEFAULT_SIMS)
     ap.add_argument("--batch", type=int, default=DEFAULT_BATCH)
+    ap.add_argument("--concurrent-games", type=int, default=DEFAULT_CONCURRENT,
+                    help="games held in flight per worker for cross-game GPU batching "
+                         "(use with a small --batch like 4-8 to avoid virtual-loss dilution)")
+    ap.add_argument("--amp", action="store_true", help="use BF16 autocast on CUDA")
     ap.add_argument("--alpha", type=float, default=DIRICHLET_ALPHA)
     ap.add_argument("--eps", type=float, default=DIRICHLET_EPS)
     ap.add_argument("--temp-plies", type=int, default=TEMP_PLIES)
@@ -455,7 +636,8 @@ def main():
     generate(args.name, args.games, args.workers, args.checkpoint, args.sims,
              args.batch, args.alpha, args.eps, args.temp_plies, args.seed, args.device,
              progress_every=args.progress_every, opening_plies=args.opening_plies,
-             full_sims=args.full_sims, full_frac=args.full_frac)
+             full_sims=args.full_sims, full_frac=args.full_frac,
+             concurrent=args.concurrent_games, amp=args.amp)
 
 
 if __name__ == "__main__":

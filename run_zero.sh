@@ -57,10 +57,16 @@ done
 
 CMD=(./venv/bin/python -u -m nn.zero --run "$RUN" --iterations "$ITERS" --games "$GAMES"
      --workers "$WORKERS" --sims "$SIMS" --opening-plies "$OP"
-     --channels "${NET%x*}" --blocks "${NET#*x}" --batch "$BATCH" --window "$WINDOW"
+     --channels "${NET%x*}" --blocks "${NET#*x}" --arch "${ARCH:-v1}"
+     --batch "$BATCH" --concurrent-games "${CONCURRENT:-1}" --window "$WINDOW"
      --max-positions "$MAXPOS" --epochs "$EPOCHS" --train-batch "$TRAIN_BATCH" --lr "$LR"
      --full-sims "${FULLSIMS:-0}" --full-frac "${FULLFRAC:-0.25}" --target-temp "${TARGET_T:-1}"
-     --eval-every "$EVAL_EVERY" --seed "$SEED" --deadline-hours "$HOURS" "${EXTRA[@]}")
+     --q-weight "${Q_WEIGHT:-0.0}"
+     --eval-every "$EVAL_EVERY" --seed "$SEED" --deadline-hours "$HOURS")
+[ "${AUGMENT:-1}" = 0 ] && CMD+=(--no-augment)
+[ "${RESET_OPT:-0}" = 1 ] && CMD+=(--reset-optimizer)
+[ "${AMP:-0}" = 1 ] && CMD+=(--amp)
+CMD+=("${EXTRA[@]}")
 
 if [ "$DRY" = 1 ]; then
   echo "${CMD[*]}"

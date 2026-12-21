@@ -1,9 +1,11 @@
 #!/bin/bash
 # Start the MiniChess bot (minihouse on chess.com)
-# Usage: ./bot_start.sh [casual|rated]
+# Usage: ./bot_start.sh [casual|rated] [alphabeta|network] [extra play_online.py args...]
 
 cd "$(dirname "$0")"
 MODE="${1:-casual}"
+ENGINE="${2:-alphabeta}"
+shift $(( $# >= 2 ? 2 : $# ))
 
 # Auto-detect Python (prefer venv, fallback to system python3)
 if [ -f "venv/bin/python" ]; then
@@ -41,17 +43,18 @@ if [ -n "$PID" ]; then
     exit 1
 fi
 
-# Set rated mode in play_online.py
+# Pass rated/casual and engine via CLI flags (no in-place sed)
 if [ "$MODE" = "rated" ]; then
-    sed -i '' 's/create_minihouse_game(page, rated=False)/create_minihouse_game(page, rated=True)/' play_online.py
+    MODE_FLAG="--rated"
     echo "🏆 Mode: RATED"
 else
-    sed -i '' 's/create_minihouse_game(page, rated=True)/create_minihouse_game(page, rated=False)/' play_online.py
+    MODE_FLAG="--casual"
     echo "🎮 Mode: CASUAL"
 fi
+echo "🧠 Engine: $ENGINE"
 
 # Launch bot
-PYTHONUNBUFFERED=1 $PYTHON play_online.py --auto > "$LOG" 2>&1 &
+PYTHONUNBUFFERED=1 $PYTHON play_online.py --auto "$MODE_FLAG" --engine "$ENGINE" "$@" > "$LOG" 2>&1 &
 BOT_PID=$!
 echo "✅ Bot started (PID $BOT_PID)"
 echo "📄 Logs: tail -f $LOG"

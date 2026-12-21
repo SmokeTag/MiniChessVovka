@@ -134,7 +134,7 @@ class _Network:
         self._warm_up(torch)
 
     def _warm_up(self, torch):
-        """Pay CUDA's first-call cost here rather than out of the first move's budget.
+        """Pay CUDA's first-call and JIT-trace cost here rather than out of the first move's budget.
 
         The first forward pass on a fresh device builds the context and picks kernels,
         which took ~250ms on this machine -- an entire default think time, so the first
@@ -142,9 +142,11 @@ class _Network:
         Loading already happens on the background `AIThread`, where the "search never
         blocks the UI" invariant covers a slow start; a move does not have that excuse.
         """
-        shape = (1, rs.ENCODE_PLANES, rs.BOARD_SIZE, rs.BOARD_SIZE)
-        with torch.inference_mode():
-            self.net(torch.zeros(shape, dtype=torch.float32, device=self.device))
+        from nn import mcts
+        import numpy as np
+
+        self.evaluator = mcts.Evaluator(self.net, self.device)
+        self.evaluator(np.zeros(rs.ENCODE_INPUT_SIZE, dtype=np.float32))
         if self.device.type == "cuda":
             torch.cuda.synchronize()
 

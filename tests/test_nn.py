@@ -30,6 +30,11 @@ from nn import features, paths, teacher
 from nn.model import (MinihouseNet, load_checkpoint, masked_log_softmax,
                       parameter_count, save_checkpoint)
 
+@pytest.fixture(autouse=True)
+def _restore_search_knobs():
+    yield
+    rs.reset_search_knobs()
+
 def a_position(plies=20, seed=3):
     import random
     rng = random.Random(seed)
@@ -493,3 +498,108 @@ def test_target_temperature_softens_and_leaves_one_alone():
     assert ent(q[0]) > ent(p[0]), "T > 1 flattens the target"
     assert np.argsort(q[0]).tolist() == np.argsort(p[0]).tolist(), "the order is kept"
     assert np.allclose(train_zero.soften([p[0]], 0.5)[0], (p[0] ** 2) / (p[0] ** 2).sum())
+
+
+# ---------------------------------------------------------------------------
+# V2 architecture (SE + 2-conv policy + WDL value), zero-loop symmetry,
+# persistent optimizer state, and cross-game batched self-play.
+
+def test_model_v2_shapes_wdl_and_checkpoint_roundtrip():
+    net = MinihouseNet(channels=32, blocks=2, arch="v2")
+    assert net.has_wdl
+    x = torch.randn(4, rs.ENCODE_PLANES, rs.BOARD_SIZE, rs.BOARD_SIZE)
+    logits, val, wdl = net.forward_train(x)
+    assert logits.shape == (4, rs.ACTION_SPACE)
+    assert val.shape == (4,)
+    assert wdl.shape == (4, 3)
+    assert torch.all(val.abs() <= 1.0 + 1e-6)
+    # Inference forward() matches forward_train() expected value.
+    logits2, val2 = net(x)
+    assert torch.allclose(logits, logits2, atol=1e-6)
+    assert torch.allclose(val, val2, atol=1e-6)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "v2.pt")
+        save_checkpoint(path, net, {"note": "v2"})
+        payload = torch.load(path, weights_only=False)
+        assert payload["format"] == 2
+        back, meta = load_checkpoint(path)
+        assert back.arch == "v2" and back.has_wdl
+        assert back.config() == net.config()
+        assert meta["note"] == "v2"
+        net.eval(); back.eval()
+        with torch.no_grad():
+            assert torch.allclose(net(x)[0], back(x)[0], atol=1e-6)
+            assert torch.allclose(net(x)[1], back(x)[1], atol=1e-6)
+
+
+def test_train_zero_v2_symmetry_optimizer_persistence_and_q_blending():
+    from nn import train_zero
+    recs = _tiny_game(full_sims=0, full_frac=0.0, seed=11)
+    assert all("q" in r for r in recs), "self-play records must carry root q"
+
+    with tempfile.TemporaryDirectory() as d:
+        ckpt1 = os.path.join(d, "iter000.pt")
+        ckpt2 = os.path.join(d, "iter001.pt")
+        opt_path = os.path.join(d, "optimizer.pt")
+        net1, hist1 = train_zero.run(
+            recs, ckpt1, epochs=2, batch=16, lr=1e-3, weight_decay=1e-4,
+            value_weight=1.0, device="cpu", seed=0, channels=16, blocks=1,
+            arch="v2", augment=True, opt_state_path=opt_path, q_weight=0.25,
+            log=lambda s: None)
+        assert net1.arch == "v2"
+        assert os.path.exists(opt_path), "optimizer state must be saved"
+        assert np.isfinite(hist1[-1]["policy_loss"]) and np.isfinite(hist1[-1]["value_loss"])
+
+        logs = []
+        net2, hist2 = train_zero.run(
+            recs, ckpt2, epochs=1, batch=16, lr=5e-4, weight_decay=1e-4,
+            value_weight=1.0, device="cpu", seed=1, channels=16, blocks=1,
+            init_from=ckpt1, augment=True, opt_state_path=opt_path, q_weight=0.25,
+            log=logs.append)
+        assert any("restored optimizer state" in s for s in logs)
+        assert net2.arch == "v2"
+        assert np.isfinite(hist2[-1]["policy_loss"]) and np.isfinite(hist2[-1]["value_loss"])
+
+
+def test_cross_game_batched_selfplay_produces_valid_records():
+    from nn import mcts, selfplay
+    torch.manual_seed(7)
+    net = MinihouseNet(channels=8, blocks=1, arch="v2")
+    ev = mcts.Evaluator(net, "cpu")
+    rng = np.random.default_rng(7)
+    rs.set_search_knobs({"use_book": False})
+
+    remaining = [6]
+    finished = []
+
+    def claim():
+        if remaining[0] <= 0:
+            return False
+        remaining[0] -= 1
+        return True
+
+    def on_done(recs, res):
+        finished.append((recs, res))
+
+    selfplay.play_games_batched(
+        ev, rs, rng, claim, on_done, concurrent=3,
+        sims=6, batch=2, alpha=0.5, eps=0.25, temp_plies=4, opening_plies=2)
+
+    assert len(finished) == 6
+    total_recs = 0
+    for recs, res in finished:
+        assert res in (-1.0, 0.0, 1.0)
+        assert len(recs) > 0
+        total_recs += len(recs)
+        for r in recs:
+            assert r["z"] in (-1.0, 0.0, 1.0)
+            assert -1.0 <= r["q"] <= 1.0
+            gs = teacher.restore(r)
+            legal = set(rs.legal_action_indices(gs))
+            assert r["visits"] and all(a in legal for a, _ in r["visits"])
+            assert abs(sum(p for _, p in r["visits"]) - 1.0) < 1e-6
+    # Cross-game batching should evaluate more than 1 leaf per GPU call on average.
+    assert ev.positions / max(1, ev.calls) > 2.0, (
+        "expected cross-game batching to pack leaves (%.2f pos/call)"
+        % (ev.positions / max(1, ev.calls)))
