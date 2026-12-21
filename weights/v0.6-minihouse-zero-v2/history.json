@@ -1,0 +1,62 @@
+{
+ "format": 2,
+ "checkpoint_meta": {
+  "trained_on": "selfplay",
+  "positions": 1891629,
+  "value_scale": 1.0,
+  "epochs": 2,
+  "target_temp": 1.0,
+  "augment": true,
+  "q_weight": 0.25,
+  "history": [
+   {
+    "epoch": 1,
+    "policy_loss": 1.215621271197307,
+    "value_loss": 0.4997324410872734,
+    "entropy": 1.215584783239991,
+    "value_mae": 0.23624690584500627
+   },
+   {
+    "epoch": 2,
+    "policy_loss": 1.2120540434532905,
+    "value_loss": 0.49677370836070284,
+    "entropy": 1.212180301890766,
+    "value_mae": 0.2344193043045139
+   }
+  ]
+ },
+ "config": {
+  "channels": 64,
+  "blocks": 6,
+  "arch": "v2"
+ },
+ "encoding": {
+  "planes": 24,
+  "action_planes": 61,
+  "action_space": 2196,
+  "board": 6
+ },
+ "zero_iteration": {
+  "iteration": 58,
+  "seconds": 378.048819065094,
+  "selfplay": {
+   "games": 5000,
+   "records": 243379,
+   "targets": 243379,
+   "seconds": 184.80279517173767,
+   "wins": {
+    "w": 1910,
+    "b": 2046,
+    "d": 1044
+   }
+  },
+  "train": {
+   "epoch": 2,
+   "policy_loss": 1.2120540434532905,
+   "value_loss": 0.49677370836070284,
+   "entropy": 1.212180301890766,
+   "value_mae": 0.2344193043045139
+  },
+  "checkpoint": "/home/andre/.local/share/minihouse-zero/zero/v2_64b/checkpoints/iter058.pt"
+ }
+}

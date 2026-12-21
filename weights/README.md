@@ -9,6 +9,7 @@ cleaned-up data directory, or a lost machine.
 | `v0.2-bootstrap-150k` | end of phase 2 | 0.508 | 0.985 | 0.185 | — |
 | `v0.4-selfplay-beats-d6` | first pure-self-play net, and the first to clear the bar | n/a | 1.000 | 0.740 | **0.720** at 0.89x the clock |
 | `v0.5-fewer-sims-beats-record` | 64x6 at a quarter of the lr and 200 self-play sims; +83 over the previous best 64x6 at equal time | n/a | — | 0.840 | **0.620** at 0.06x the clock |
+| `v0.6-minihouse-zero-v2` | 64x6 V2 (sparse SE + 2-conv policy + WDL) from scratch in 59 iters (5.8h); beats v0.5 at 1.00x equal time, beats depth-6 at 0.06x, and beats **depth-8 (0.700)** at **0.09x** clock | n/a | — | 0.818 | **0.665** at 0.06x the clock (**0.700 vs d8** at 0.09x) |
 
 The teacher-trained nets are scored by held-out top-1 against depth-8 labels; a self-play
 net has no such label, so that column is empty for it on purpose rather than missing.
