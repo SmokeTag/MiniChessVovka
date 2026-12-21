@@ -267,6 +267,12 @@ class _Network:
         if best is not None:
             best = ai._normalize_promotion(best, turn)
 
+        # Policy priors let us order unvisited runner-ups when MCTS stops early (e.g.
+        # after MCTS-Solver proves a forced mate on move 1) instead of dropping them.
+        prior_by_move = {}
+        for (mv, _v), prior in zip(tree.root_visits(), tree.root_priors()):
+            prior_by_move[ai._normalize_promotion(mv, turn)] = float(prior)
+
         # tree.root_stats() is [(action_index, visits, q_mover_frame)], most-visited first.
         entries = []
         for action_idx, visits, q_val in tree.root_stats():
@@ -277,7 +283,12 @@ class _Network:
             entries.append((mv, int(visits), float(q_val)))
 
         visited = [e for e in entries if e[1] > 0]
-        ordered = visited if visited else entries
+        unvisited = sorted(
+            (e for e in entries if e[1] == 0),
+            key=lambda e: prior_by_move.get(e[0], 0.0),
+            reverse=True,
+        )
+        ordered = visited + unvisited
         if best is not None:
             best_idx = next((i for i, e in enumerate(ordered) if e[0] == best), None)
             if best_idx is not None:

@@ -546,3 +546,49 @@ def test_mcts_v2_fpu_reduction_differs_from_legacy_fixed_zero():
     assert top_red > top_zero, (
         "FPU reduction should focus more visits on the defense than FPU=0 (%d vs %d)"
         % (top_red, top_zero))
+
+
+def test_clock_search_keeps_going_past_single_terminal_batch_until_proven_or_exhausted():
+    """A sharp-prior line hitting a repetition draw can fill a single collect() batch
+    with zero new nodes while 14 sibling moves remain unvisited. Under a clock budget,
+    an unproven tree must tolerate transient idle batches, whereas a proven root or a
+    genuinely exhausted tree must still stop early."""
+    class TransientIdleThenGrow:
+        def __init__(self, idle_for=20):
+            self.idle_for = idle_for
+            self.simulations = 0
+            self.nodes = 20
+            self.root_expanded = True
+            self.root_proven = False
+
+        def collect(self, want):
+            self.simulations += want
+            if self.simulations // want > self.idle_for:
+                self.nodes += 1
+            return bytearray()
+
+    tree = TransientIdleThenGrow(idle_for=20)
+    out = mcts.search(None, Uniform(), simulations=None, batch=8, time_limit=0.05, tree=tree)
+    assert out.nodes > 20, "search aborted on a transient no-growth batch before siblings grew"
+
+    # A proven mate still stops immediately once growth halts.
+    proven_tree = mcts.search(rs.from_fen(MATE_IN_ONE), Uniform(),
+                              simulations=None, batch=8, time_limit=5.0)
+    assert proven_tree.root_proven
+    assert proven_tree.simulations < 500
+
+    # A genuinely exhausted unproven tree stops at MAX_IDLE_BATCHES rather than spinning 30s.
+    class ExhaustedDraw:
+        def __init__(self):
+            self.simulations = 0
+            self.nodes = 16
+            self.root_expanded = True
+            self.root_proven = False
+
+        def collect(self, _want):
+            self.simulations += 1
+            return bytearray()
+
+    draw = ExhaustedDraw()
+    mcts.search(None, Uniform(), simulations=None, batch=8, time_limit=30.0, tree=draw)
+    assert draw.simulations <= mcts.MAX_IDLE_BATCHES + 2

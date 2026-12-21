@@ -43,6 +43,13 @@ DEFAULT_ADVANCE_DEPTH = 2
 # "not given", as distinct from an explicit None, which means "no budget of this kind".
 _UNSET = object()
 
+# Consecutive no-growth terminal batches tolerated under a clock budget when the root is
+# not solver-proven. A sharp-prior branch (e.g. 0.97 vs 0.004) hitting a repetition draw
+# needs a few hundred terminal backups before PUCT lowers its score enough to explore
+# sibling moves, while a genuinely exhausted drawn tree still stops in milliseconds rather
+# than spinning the clock.
+MAX_IDLE_BATCHES = 512
+
 class Evaluator:
     """A network wrapped so the search only ever hands it planes and takes back rows.
 
@@ -131,11 +138,14 @@ def search(position, evaluator, simulations=DEFAULT_SIMULATIONS,
     is terminal, or the batch stalled on a node already awaiting evaluation. Either way
     the loop must stop, or it spins.
 
-    Under a time-only budget (`simulations is None`), the stop condition is that the tree
-    did not grow (`tree.nodes == nodes_before`), so a saturated or solver-proven tree
-    stops immediately instead of spinning its clock. Under a fixed simulation budget,
-    it continues resolving in-place (zero GPU cost) until `simulations` is reached so
-    visit counts stay comparable and sharp on forced mates.
+    Under a time-only budget (`simulations is None`), the search stops immediately when
+    the root is solver-proven (`tree.root_proven`) and no new nodes grow, or after
+    `MAX_IDLE_BATCHES` consecutive no-growth terminal batches if the whole tree is
+    genuinely exhausted (e.g. a forced draw where every branch hits the ply/repetition
+    limit). Stopping on a single no-growth batch would abort whenever a sharp-prior line
+    hits a repetition draw before PUCT visits any sibling move. Under a fixed simulation
+    budget, it continues resolving in-place (zero GPU cost) until `simulations` is reached
+    so visit counts stay comparable and sharp on forced mates.
 
     `tree` continues a tree the caller has already re-rooted (see `Searcher`), in which
     case `position` is ignored. `root_hook` is called once, as soon as the root is
@@ -153,6 +163,9 @@ def search(position, evaluator, simulations=DEFAULT_SIMULATIONS,
         root_hook(tree)
         root_hook = None
 
+    idle_batches = 0
+    has_solver_flag = hasattr(tree, "root_proven")
+
     while simulations is None or tree.simulations < simulations:
         # The deadline may not cut the search before it has chosen anything. A tree with
         # only its root expanded has no visited children, so `best_move` falls through to
@@ -168,6 +181,7 @@ def search(position, evaluator, simulations=DEFAULT_SIMULATIONS,
         sims_before = tree.simulations
         raw = tree.collect(want)
         if raw:
+            idle_batches = 0
             # Zero-copy view of the bytes Rust just handed over; the array keeps them
             # alive for as long as the evaluator holds it.
             priors, values = evaluator(np.frombuffer(raw, dtype=np.float32))
@@ -176,13 +190,21 @@ def search(position, evaluator, simulations=DEFAULT_SIMULATIONS,
                 root_hook(tree)
                 root_hook = None
         else:
-            if simulations is None and tree.nodes == nodes_before:
-                # No leaves to evaluate *and* not one new node under a clock budget:
-                # every line is already resolved (terminal or solver-proven).
-                break
             if tree.simulations == sims_before:
                 # Zero progress at all (e.g. terminal root or stalled batch).
                 break
+            if simulations is None and tree.nodes == nodes_before:
+                if not has_solver_flag or tree.root_proven:
+                    # Solver proved the root (mate or forced loss), or a minimal tree
+                    # without solver state stopped growing.
+                    break
+                idle_batches += 1
+                if idle_batches >= MAX_IDLE_BATCHES:
+                    # Every reachable branch is terminal (e.g. forced draw): stop instead
+                    # of spinning the clock.
+                    break
+            else:
+                idle_batches = 0
     return tree
 
 class Searcher:

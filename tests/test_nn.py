@@ -459,10 +459,20 @@ def test_backend_find_top_moves_returns_ranked_legal_moves():
     # white-relative score (not collapsed to +-0.01 by a 1.0 self-play value_scale).
     white = _python_state("k5/6/1K4/6/6/5R w")
     black = _python_state("r5/6/6/4k1/6/5K b")
-    w_ranked = backend.find_top_moves(white, top_n=3, seconds=0.2)
-    b_ranked = backend.find_top_moves(black, top_n=3, seconds=0.2)
-    assert w_ranked and w_ranked[0][1] > 100.0
-    assert b_ranked and b_ranked[0][1] < -100.0
+    w_ranked = backend.find_top_moves(white, top_n=4, seconds=0.2)
+    b_ranked = backend.find_top_moves(black, top_n=4, seconds=0.2)
+    assert len(w_ranked) == 4 and w_ranked[0][1] > 100.0
+    assert len(b_ranked) == 4 and b_ranked[0][1] < -100.0
+    assert len({m for m, _ in w_ranked}) == 4
+
+    # Sharp-prior position (1. b1b6): must not abort at ~69 sims with only 1 line.
+    sharp = _python_state("1Rbnrk/5p/6/6/P5/K1NB2[] b")
+    sharp_ranked = backend.find_top_moves(sharp, top_n=4, seconds=0.5)
+    sims, _ = backend.last_search_stats()
+    assert len(sharp_ranked) == 4
+    assert len({m for m, _ in sharp_ranked}) == 4
+    assert all(m in set(sharp.get_all_legal_moves()) for m, _ in sharp_ranked)
+    assert sims > 500, f"sharp-prior position aborted too early ({sims} sims)"
 
 
 # ---------------------------------------------------------------------------
