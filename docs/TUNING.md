@@ -840,7 +840,10 @@ and every point on the sims curve is partly a point on a batch curve. `z6s` (bat
   random openings are pre-decided `1–1` splits, every unfiltered arena match compresses Elo
   toward `0.500` by ~35%. Both `nn.arena` and `nn.selfplay` now accept
   `--max-opening-eval N` (depth-2 filter, off by default so legacy seeds stay reproducible;
-  `OPEN_EVAL` in `zero_runs.conf`).
+  `OPEN_EVAL` in `zero_runs.conf`). Confirmed with `--max-opening-eval 250` (`--seed 11`,
+  200g): **`v0.6` vs `d2` jumped from `0.818` (`+163 =1 -36`) to `0.988 ± 0.008`
+  (`+197 =1 -2`, +759 Elo)**, and `v0.6` vs `v0.5(480)` read `0.525 ± 0.035` (`+84 =42 -74`,
+  exact `1.00×` clock).
 - **The sims curve is mapped for 64x6**: 3200 < 1600 = 800 < 400 <= 200 > 100 (z6h, z6k, z6n, z6p). Whether the optimum moves with network size is open.
 - **A learning-rate schedule.** The rate is constant; every gain so far came from lowering it once. A decay, or a warm restart when a line flattens, is untested.
 - **Depth 8 at equal time — CLEARED (2026-12-21).** `v0.6-minihouse-zero-v2` (`v2_64b/iter058`)
