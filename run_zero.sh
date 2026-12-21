@@ -57,6 +57,7 @@ done
 
 CMD=(./venv/bin/python -u -m nn.zero --run "$RUN" --iterations "$ITERS" --games "$GAMES"
      --workers "$WORKERS" --sims "$SIMS" --opening-plies "$OP"
+     --max-opening-eval "${OPEN_EVAL:-0}"
      --channels "${NET%x*}" --blocks "${NET#*x}" --arch "${ARCH:-v1}"
      --batch "$BATCH" --concurrent-games "${CONCURRENT:-1}" --window "$WINDOW"
      --max-positions "$MAXPOS" --epochs "$EPOCHS" --train-batch "$TRAIN_BATCH" --lr "$LR"

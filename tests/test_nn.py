@@ -659,3 +659,31 @@ def test_cross_game_batched_selfplay_produces_valid_records():
     assert ev.positions / max(1, ev.calls) > 2.0, (
         "expected cross-game batching to pack leaves (%.2f pos/call)"
         % (ev.positions / max(1, ev.calls)))
+
+
+def test_balanced_opening_filter_bounds_d2_eval():
+    """Filtering random openings by `--max-opening-eval` rejects busted starts."""
+    import random
+    import ai
+    from gamestate import GameState
+    from nn import arena, selfplay
+
+    rs.set_search_knobs({"use_book": False})
+    rng = np.random.default_rng(123)
+    for _ in range(10):
+        gs = selfplay.opening_state(rs, rng, max_plies=6, max_eval=300, eval_depth=2)
+        if gs.ply > 0:
+            score = selfplay._quiet_depth_eval(rs, gs, depth=2)
+            assert abs(score) <= 300, "self-play opening exceeded cap: %.0f" % score
+
+    py_rng = random.Random(123)
+    for _ in range(10):
+        moves = arena.random_opening(py_rng, plies=6, max_eval=250, eval_depth=2)
+        gs = GameState()
+        gs.setup_initial_board()
+        for mv in moves:
+            gs.make_move(mv, False)
+            if gs.needs_promotion_choice:
+                gs.complete_promotion("R" if gs.current_turn == "w" else "r")
+        score = arena._quiet_depth_eval(ai._sync_to_rust(gs), depth=2)
+        assert abs(score) <= 250, "arena opening exceeded cap: %.0f" % score

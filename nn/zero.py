@@ -191,6 +191,9 @@ def main():
                     help="self-play games start after 0..N uniformly random legal moves. "
                          "0 reproduces the old behaviour, every game from the initial "
                          "position -- which is what collapsed zero2's coverage")
+    ap.add_argument("--max-opening-eval", type=int, default=0,
+                    help="reject random opening prefixes whose depth-2 eval exceeds this "
+                         "many cp in magnitude (0 = unfiltered)")
     ap.add_argument("--channels", type=int, default=64,
                     help="network width. Only read when an iteration trains from scratch; "
                          "a warm start takes its shape from the checkpoint it loads")
@@ -286,7 +289,8 @@ def main():
                 device=args.device, opening_plies=args.opening_plies,
                 full_sims=args.full_sims, full_frac=args.full_frac,
                 concurrent=args.concurrent_games, amp=args.amp,
-                channels=args.channels, blocks=args.blocks, arch=args.arch)
+                channels=args.channels, blocks=args.blocks, arch=args.arch,
+                max_opening_eval=args.max_opening_eval)
 
         records = sample_records(_window(args.run, i, args.window), args.max_positions, rng)
         print("  training on window %s" % ", ".join(_window(args.run, i, args.window)), flush=True)

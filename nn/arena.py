@@ -173,9 +173,28 @@ class MctsPlayer:
         move = ai._normalize_promotion(move, gs.current_turn)
         return move if move in legal else None
 
-def random_opening(rng, plies):
-    """A short legal walk whose end position is playable by both sides."""
-    for _ in range(50):
+def _quiet_depth_eval(rs_gs, depth=2):
+    """White-relative alpha-beta score in cp, suppressing Rust search stderr."""
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    old2 = os.dup(2)
+    os.dup2(devnull, 2)
+    try:
+        _, score = rs.find_best_move_with_score(rs_gs, depth=depth)
+    finally:
+        os.dup2(old2, 2)
+        os.close(old2)
+        os.close(devnull)
+    return float(score)
+
+def random_opening(rng, plies, max_eval=0, eval_depth=2):
+    """A short legal walk whose end position is playable by both sides.
+
+    When `max_eval > 0`, rejects walks whose `eval_depth`-ply alpha-beta score exceeds
+    `max_eval` centipawns in magnitude, filtering out pre-decided openings that otherwise
+    compress paired Elo differences toward 0.500.
+    """
+    tries = 200 if max_eval > 0 else 50
+    for _ in range(tries):
         gs = GameState()
         gs.setup_initial_board()
         moves = []
@@ -199,6 +218,9 @@ def random_opening(rng, plies):
                 ok = False
                 break
         if ok and len(gs.get_all_legal_moves()) >= 2:
+            if max_eval > 0:
+                if abs(_quiet_depth_eval(ai._sync_to_rust(gs), depth=eval_depth)) > max_eval:
+                    continue
             return moves
     raise RuntimeError("could not build an opening of %d plies" % plies)
 
@@ -259,9 +281,14 @@ def play_game(white, black, opening, ply_cap=200):
         return (LOSS if gs.current_turn == "w" else WIN), gs.ply_count, gs.game_over_message
     return DRAW, gs.ply_count, gs.game_over_message or "no legal moves"
 
-def run_match(subject, opponent, games, seed, opening_plies, ply_cap, quiet=True):
+def run_match(subject, opponent, games, seed, opening_plies, ply_cap, quiet=True,
+              max_opening_eval=0, opening_eval_depth=2):
     rng = random.Random(seed)
-    openings = [random_opening(rng, rng.randint(*opening_plies)) for _ in range(games // 2)]
+    openings = [
+        random_opening(rng, rng.randint(*opening_plies),
+                       max_eval=max_opening_eval, eval_depth=opening_eval_depth)
+        for _ in range(games // 2)
+    ]
 
     tally = {WIN: 0, DRAW: 0, LOSS: 0}
     plies = []
@@ -397,6 +424,11 @@ def main():
     ap.add_argument("--games", type=int, default=200)
     ap.add_argument("--seed", type=int, default=20260902)
     ap.add_argument("--opening-plies", type=int, nargs=2, default=[2, 8])
+    ap.add_argument("--max-opening-eval", type=int, default=0,
+                    help="reject random openings whose depth-2 eval exceeds this many cp "
+                         "(0 = unfiltered, preserves legacy seed reproducibility)")
+    ap.add_argument("--opening-eval-depth", type=int, default=2,
+                    help="alpha-beta depth used by --max-opening-eval (default 2)")
     ap.add_argument("--ply-cap", type=int, default=200)
     ap.add_argument("--checkpoint", default=None)
     ap.add_argument("--run", default="bootstrap")
@@ -451,7 +483,9 @@ def main():
     print("arena: %s vs %s, %d games (%d openings x 2 colours)"
           % (subject.name, opponent.name, args.games, args.games // 2))
     result = run_match(subject, opponent, args.games, args.seed,
-                       tuple(args.opening_plies), args.ply_cap, quiet=False)
+                       tuple(args.opening_plies), args.ply_cap, quiet=False,
+                       max_opening_eval=args.max_opening_eval,
+                       opening_eval_depth=args.opening_eval_depth)
 
     print("\n%s vs %s" % (result["subject"], result["opponent"]))
     print("  %d games: +%d =%d -%d" % (result["games"], result["wins"],

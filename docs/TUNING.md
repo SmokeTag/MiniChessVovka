@@ -828,15 +828,24 @@ and every point on the sims curve is partly a point on a batch curve. `z6s` (bat
   side had more search* rather than *whether the position is good*, which breaks the value
   target; and the weak side's positions get *worse* policy targets, not better. The useful
   axis is cheap-moves/expensive-targets, not strong-opponent/weak-learner.
-- **Why every network loses ~20% of its games to depth 2** while beating depth 4 and drawing
-  level with depth 6. zero5 (0.78), z5a (0.79) and zero6 (0.80) all show it, so it belongs to
-  the shared training setup or the arena, not to one run. z6k, the 400-sim branch, is the first to
-  move it (+24 pooled over z6m), which points at self-play never visiting the tactical
-  positions depth 2 wins on. Still unexplained.
+- **Why every network loses ~20% of its games to depth 2 — SOLVED (2026-12-21).** It is
+  not a tactical blind spot at all; it is the ceiling of the arena's unfiltered `2..8`-ply
+  uniformly random opening walks. Forensic replay of all 36 losses of `v0.6` vs `d2` (200g,
+  `--seed 11`, score `0.818`, pair outcomes 63 `W-W`, 36 `W-L`, 1 `W-D`, **0 `L-L`**)
+  showed that **35 of 36 losses were already `-300cp` to `-1,000,000cp` before move 1**
+  (30 down `>= 800cp`, 1 already forced mate, 4 down `300..800cp`), and the single remaining
+  loss (`-291cp`) began with Black winning a rook on move 1 (`v0.6` matched `d4_best` for
+  5 straight plies). Control check on the exact same 100 openings: **`alphabeta-d4` vs
+  `alphabeta-d2` scores `0.833 ± 0.026` (`+162 =9 -29`)**. Because ~35% of unfiltered
+  random openings are pre-decided `1–1` splits, every unfiltered arena match compresses Elo
+  toward `0.500` by ~35%. Both `nn.arena` and `nn.selfplay` now accept
+  `--max-opening-eval N` (depth-2 filter, off by default so legacy seeds stay reproducible;
+  `OPEN_EVAL` in `zero_runs.conf`).
 - **The sims curve is mapped for 64x6**: 3200 < 1600 = 800 < 400 <= 200 > 100 (z6h, z6k, z6n, z6p). Whether the optimum moves with network size is open.
 - **A learning-rate schedule.** The rate is constant; every gain so far came from lowering it once. A decay, or a warm restart when a line flattens, is untested.
-- **Depth 8 at equal time.** iter018 at 30,000 sims is level with depth-8 while spending
-  0.36x its clock (8 games only). The matched-time match (~85,000 sims) has not been run.
+- **Depth 8 at equal time — CLEARED (2026-12-21).** `v0.6-minihouse-zero-v2` (`v2_64b/iter058`)
+  at 16,000 sims beat alpha-beta depth-8 **`0.700 ± 0.102` (`+14 =0 -6`, +147 Elo)** over
+  20 games (`--seed 11`) while spending **0.09×** of depth-8's clock (`365.5 ms` vs `4,095.9 ms`).
 - **`--window` is answered for 64x6**: neutral at 4 vs 8 (z6a, z6g). Whether it starves a
   128x10 (zero4's suspect) is still open, and only matters if a big network comes back.
 - **Data volume for large networks**, per the knee section -- zero4 turned this from a

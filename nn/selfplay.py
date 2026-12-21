@@ -77,11 +77,29 @@ PLY_LIMIT = 200
 OPENING_PLIES = 0
 
 
-def opening_state(rs, rng, max_plies, tries=50):
+def _quiet_depth_eval(rs, gs, depth=2):
+    """White-relative alpha-beta score in cp on a Rust GameState, suppressing stderr."""
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    old2 = os.dup(2)
+    os.dup2(devnull, 2)
+    try:
+        _, score = rs.find_best_move_with_score(gs, depth=depth)
+    finally:
+        os.dup2(old2, 2)
+        os.close(old2)
+        os.close(devnull)
+    return float(score)
+
+
+def opening_state(rs, rng, max_plies, tries=50, max_eval=0, eval_depth=2):
     """A fresh game, after 0..max_plies uniformly random legal moves.
 
     Drawn per game rather than fixed, so the true on-policy opening is still played about
     `1/(max_plies+1)` of the time and the run keeps a foot in its own distribution.
+
+    When `max_eval > 0`, rejects random walks whose `eval_depth`-ply alpha-beta score
+    exceeds `max_eval` cp in magnitude (k=0 initial position is always accepted). This
+    prevents ~35% of self-play games from starting already busted by a random blunder.
 
     Restarts the walk instead of backing up: a prefix that mates, stalemates or leaves one
     reply is rare, and a fresh draw is cheaper than an undo path. `gs.ply` ends equal to
@@ -93,12 +111,14 @@ def opening_state(rs, rng, max_plies, tries=50):
         gs.setup_initial_board()
         gs.ply_limit = PLY_LIMIT
         return gs
-    for _ in range(tries):
+    limit = max(tries, 200) if max_eval > 0 else tries
+    for _ in range(limit):
         gs = rs.GameState()
         gs.setup_initial_board()
         gs.ply_limit = PLY_LIMIT
+        n_plies = int(rng.integers(0, max_plies + 1))
         ok = True
-        for _ in range(int(rng.integers(0, max_plies + 1))):
+        for _ in range(n_plies):
             legal = gs.get_all_legal_moves()
             if not legal:
                 ok = False
@@ -115,6 +135,9 @@ def opening_state(rs, rng, max_plies, tries=50):
                 ok = False
                 break
         if ok and len(gs.get_all_legal_moves()) >= 2:
+            if max_eval > 0 and n_plies > 0:
+                if abs(_quiet_depth_eval(rs, gs, depth=eval_depth)) > max_eval:
+                    continue
             return gs
     gs = rs.GameState()
     gs.setup_initial_board()
@@ -144,7 +167,8 @@ def search_with_root_noise(searcher, gs, rng, sims, alpha, eps):
 
 
 def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
-              opening_plies=OPENING_PLIES, full_sims=0, full_frac=0.0):
+              opening_plies=OPENING_PLIES, full_sims=0, full_frac=0.0,
+              max_opening_eval=0):
     """One self-play game. Returns the records, with `z` filled in from the result.
 
     The random opening prefix, if any, produces **no records** -- there is no search behind
@@ -164,7 +188,7 @@ def play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
     # rather than starting from an empty root.
     searcher = mcts.Searcher(evaluator, simulations=sims, batch=batch)
 
-    gs = opening_state(rs, rng, opening_plies)
+    gs = opening_state(rs, rng, opening_plies, max_eval=max_opening_eval)
 
     pending = []
     result_white = 0.0
@@ -250,7 +274,8 @@ class _GameSlot:
 
 def play_games_batched(evaluator, rs, rng, claim_fn, on_finished, concurrent,
                        sims, batch, alpha, eps, temp_plies,
-                       opening_plies=OPENING_PLIES, full_sims=0, full_frac=0.0):
+                       opening_plies=OPENING_PLIES, full_sims=0, full_frac=0.0,
+                       max_opening_eval=0):
     """Play games concurrently so one GPU call evaluates leaves across many independent trees.
 
     Instead of cranking intra-tree `batch=128` (which dilutes a 200-sim search via virtual
@@ -330,7 +355,7 @@ def play_games_batched(evaluator, rs, rng, claim_fn, on_finished, concurrent,
 
     def spawn_slot():
         while claim_fn():
-            slot = _GameSlot(opening_state(rs, rng, opening_plies))
+            slot = _GameSlot(opening_state(rs, rng, opening_plies, max_eval=max_opening_eval))
             if prepare_move(slot):
                 return slot
         return None
@@ -465,11 +490,15 @@ def _claim_game():
 
 def _worker(task):
     (wid, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed, device,
-     opening_plies, full_sims, full_frac, concurrent, amp, channels, blocks, arch) = task
+     opening_plies, full_sims, full_frac, concurrent, amp, channels, blocks, arch,
+     max_opening_eval) = task
     import torch
     import minichess_engine as rs
     from nn import mcts
     from nn.model import MinihouseNet, load_checkpoint
+
+    if max_opening_eval > 0:
+        rs.set_search_knobs({"use_book": False})
 
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
@@ -515,11 +544,13 @@ def _worker(task):
                 evaluator, rs, rng, _claim_game, record_game, concurrent,
                 sims, batch, alpha, eps, temp_plies,
                 opening_plies=opening_plies, full_sims=full_sims, full_frac=full_frac,
+                max_opening_eval=max_opening_eval,
             )
         else:
             while _claim_game():
                 recs, res = play_game(evaluator, rs, rng, sims, batch, alpha, eps, temp_plies,
-                                      opening_plies, full_sims, full_frac)
+                                      opening_plies, full_sims, full_frac,
+                                      max_opening_eval=max_opening_eval)
                 record_game(recs, res)
     return {"worker": wid, "games": state["played"], "records": state["written"],
             "plies": state["plies"], "targets": state["targets"], "wins": wins,
@@ -529,14 +560,15 @@ def _worker(task):
 def generate(name, games, workers, ckpt, sims, batch, alpha, eps, temp_plies, seed, device,
              progress_every=PROGRESS_EVERY, opening_plies=OPENING_PLIES,
              full_sims=0, full_frac=0.0, concurrent=DEFAULT_CONCURRENT, amp=False,
-             channels=64, blocks=6, arch="v1"):
+             channels=64, blocks=6, arch="v1", max_opening_eval=0):
     out_dir = paths.subdir("selfplay", name)
     # The even split only decides how many workers are worth starting -- each one then
     # claims games from a shared pile (`_claim_game`) rather than owning a slice, so a
     # fast worker absorbs a slow one's remainder instead of finishing early and idling.
     per = [games // workers + (1 if i < games % workers else 0) for i in range(workers)]
     tasks = [(i, out_dir, ckpt, sims, batch, alpha, eps, temp_plies, seed + i * 7919, device,
-              opening_plies, full_sims, full_frac, concurrent, amp, channels, blocks, arch)
+              opening_plies, full_sims, full_frac, concurrent, amp, channels, blocks, arch,
+              max_opening_eval)
              for i in range(workers) if per[i] > 0]
 
     started = time.time()
@@ -622,6 +654,9 @@ def main():
     ap.add_argument("--opening-plies", type=int, default=OPENING_PLIES,
                     help="play 0..N uniformly random legal moves before the game; "
                          "0 keeps every game starting from the initial position")
+    ap.add_argument("--max-opening-eval", type=int, default=0,
+                    help="reject random opening prefixes whose depth-2 eval exceeds this "
+                         "many cp in magnitude (0 = unfiltered)")
     ap.add_argument("--full-sims", type=int, default=0,
                     help="playout cap randomization: search this many sims on a fraction "
                          "of the moves and record a policy target only from those; "
@@ -637,7 +672,8 @@ def main():
              args.batch, args.alpha, args.eps, args.temp_plies, args.seed, args.device,
              progress_every=args.progress_every, opening_plies=args.opening_plies,
              full_sims=args.full_sims, full_frac=args.full_frac,
-             concurrent=args.concurrent_games, amp=args.amp)
+             concurrent=args.concurrent_games, amp=args.amp,
+             max_opening_eval=args.max_opening_eval)
 
 
 if __name__ == "__main__":
