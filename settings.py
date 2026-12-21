@@ -23,6 +23,7 @@ DEFAULTS = {
     "board_flipped": None,
     "sound": False,
     "engine": "alphabeta",
+    "hint_engine": "alphabeta",
     "net_seconds": 0.5,
 }
 
@@ -75,6 +76,10 @@ HINT_LINE_LABELS = {
     1: "best move only", 2: "2.4-3x slower", 3: "~4x slower", 4: "~5x slower",
 }
 
+NET_HINT_LINE_LABELS = {
+    1: "top move", 2: "free from MCTS", 3: "free from MCTS", 4: "free from MCTS",
+}
+
 HINT_WORKER_CHOICES = [1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 32, 48]
 
 HINT_WORKER_MB = 30
@@ -95,10 +100,12 @@ def hint_worker_choices():
 def load():
     """Return the saved settings merged over DEFAULTS."""
     values = dict(DEFAULTS)
+    has_hint_engine = False
     try:
         with open(SETTINGS_PATH, "r", encoding="utf-8") as handle:
             stored = json.load(handle)
         if isinstance(stored, dict):
+            has_hint_engine = "hint_engine" in stored
             for key in DEFAULTS:
                 if key in stored:
                     values[key] = stored[key]
@@ -107,6 +114,12 @@ def load():
 
     if values["engine"] not in ENGINE_CHOICES:
         values["engine"] = DEFAULTS["engine"]
+    if not has_hint_engine:
+        # Upgrading an existing gui_settings.json without hint_engine follows engine, so
+        # someone already playing with the network gets network hints out of the box.
+        values["hint_engine"] = values["engine"]
+    elif values["hint_engine"] not in ENGINE_CHOICES:
+        values["hint_engine"] = DEFAULTS["hint_engine"]
     if values["ai_depth"] not in DEPTH_CHOICES:
         values["ai_depth"] = DEFAULTS["ai_depth"]
     if values["net_seconds"] not in NET_TIME_CHOICES:

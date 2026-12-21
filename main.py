@@ -72,6 +72,8 @@ class UIState:
         self.hint_ranked = []
         self.hint_pending = False
         self.hint_depth = prefs['ai_depth']
+        self.hint_engine = prefs['hint_engine']
+        self.hint_net_seconds = prefs['net_seconds']
         self.hint_started = 0.0
         self.hint_workers = prefs['hint_workers']
         self.hint_active = 0
@@ -153,7 +155,14 @@ class UIState:
 
     @property
     def hint_lines_label(self):
-        return settings.HINT_LINE_LABELS.get(self.hint_lines, "")
+        labels = settings.NET_HINT_LINE_LABELS if self.uses_network_hints else settings.HINT_LINE_LABELS
+        return labels.get(self.hint_lines, "")
+
+    @property
+    def hint_budget_label(self):
+        if self.uses_network_hints:
+            return f"network · {settings.format_net_time(self.hint_net_seconds)}"
+        return f"depth {self.hint_depth}"
 
     @property
     def can_lines_up(self):
@@ -180,8 +189,9 @@ class UIState:
         """Hints are on, this position has no answer and no search of its own — every
         worker is busy on another position. Says so rather than showing "no suggestion
         yet", which reads as "the engine found nothing"."""
+        limit = 1 if self.uses_network_hints else self.hint_workers
         return (self.show_hint and not self.hint_pending and not self.hint_ranked
-                and self.hint_active >= self.hint_workers)
+                and self.hint_active >= limit)
 
     @property
     def hint_background(self):
@@ -225,6 +235,14 @@ class UIState:
     @property
     def uses_network(self):
         return self.engine == 'network'
+
+    @property
+    def uses_network_hints(self):
+        return self.hint_engine == 'network'
+
+    @property
+    def uses_any_network(self):
+        return self.uses_network or self.uses_network_hints
 
     def player_label(self, color):
         is_ai = self.ai_white if color == 'w' else self.ai_black
@@ -334,6 +352,7 @@ class Game:
             'hint_workers': self.ui.hint_workers,
             'board_flipped': self.ui.flipped,
             'engine': self.ui.engine,
+            'hint_engine': self.ui.hint_engine,
             'net_seconds': self.ui.net_seconds,
         })
         settings.save(self.prefs)
@@ -381,13 +400,15 @@ class Game:
     def hint_key(self):
         """What the hint for the position on screen is being asked. `None` if unaskable.
 
-        Depth and line count are part of it: both change the search, so an answer at
-        one setting is not an answer at another — and stepping back to the old setting
-        finds the old answer still cached.
+        Engine, budget (depth or network seconds), and line count are part of it: each
+        changes the search, so an answer at one setting is not an answer at another —
+        and stepping back to the old setting finds the old answer still cached.
         """
         if self.position_key is None:
             return None
-        return (self.position_key, self.ui.depth, self.ui.hint_lines)
+        if self.ui.uses_network_hints:
+            return (self.position_key, 'network', self.ui.net_seconds, self.ui.hint_lines)
+        return (self.position_key, 'alphabeta', self.ui.depth, self.ui.hint_lines)
 
     def refresh_static_score(self):
         """Show `eval.rs`'s static evaluation until a search replaces it.
@@ -721,9 +742,11 @@ class Game:
         key = self.hint_key()
         if key is None:
             return
-        if self.hints.submit(key, self.gs, self.ui.depth, self.ui.hint_lines):
+        if self.hints.submit(key, self.gs, self.ui.depth, self.ui.hint_lines,
+                             engine=self.ui.hint_engine, net_seconds=self.ui.net_seconds):
             self.ui.hint_pending = True
             self.ui.hint_depth = self.ui.depth
+            self.ui.hint_net_seconds = self.ui.net_seconds
             self.ui.hint_started = self.hints.started_at(key)
             self.ui.hint_active = self.hints.active()
             self.dirty = True
@@ -764,6 +787,7 @@ class Game:
         self.ui.hint_pending = pending
         if pending:
             self.ui.hint_depth = self.ui.depth
+            self.ui.hint_net_seconds = self.ui.net_seconds
             self.ui.hint_started = self.hints.started_at(key)
 
         if ranked is None:
@@ -778,7 +802,10 @@ class Game:
         self.hint_shown_key = key
         self.dirty = True
         if self.ui.hint_ranked:
-            self.set_search_score(self.ui.hint_ranked[0][1], key[1])
+            if key[1] == 'network':
+                self.set_search_score(self.ui.hint_ranked[0][1], None, source="network")
+            else:
+                self.set_search_score(self.ui.hint_ranked[0][1], key[2])
 
     def select_square(self, square):
         piece = self.gs.board[square[0]][square[1]]
@@ -838,14 +865,15 @@ class Game:
             self.toast(f"Depth {depth} is the {edge} setting.", PANEL_COLORS['warn'])
             return
         self.ui.depth = self.gs.ai_depth = depth
-        self.drop_hint()
+        if not self.ui.uses_network_hints:
+            self.drop_hint()
         self.generation += 1
         self.toast(f"Engine depth {depth} — {settings.DEPTH_LABELS.get(depth, '')}.",
                    PANEL_COLORS['text_dim'])
         self.dirty = True
 
     def set_net_seconds(self, seconds):
-        """How long the network searches for each move. Says so even when it cannot.
+        """How long the network searches for each move or hint. Says so even when it cannot.
 
         The network's analogue of the depth control, and it obeys the same rule: a
         setting the user can see is the one that runs. It is a time rather than a
@@ -858,13 +886,16 @@ class Game:
                        "will think.", PANEL_COLORS['warn'])
             return
         self.ui.net_seconds = seconds
+        self.ui.hint_net_seconds = seconds
+        if self.ui.uses_network_hints:
+            self.drop_hint()
         # A search already in flight was started under the old budget, so its answer is
         # not the one this setting promises -- the same reason `set_depth` bumps it.
         self.generation += 1
         self.dirty = True
         text = settings.format_net_time(seconds)
-        if not self.ui.uses_network:
-            self.toast(f"Network thinks for {text} — switch the engine to use it.",
+        if not self.ui.uses_any_network:
+            self.toast(f"Network thinks for {text} — switch Engine or Hint AI to NET to use it.",
                        PANEL_COLORS['warn'])
             return
         note = settings.net_time_label(seconds)
@@ -890,7 +921,7 @@ class Game:
             self.toast(f"Hint shows {lines} {plural} — turn hints on to see them.",
                        PANEL_COLORS['warn'])
             return
-        note = settings.HINT_LINE_LABELS.get(lines, "")
+        note = self.ui.hint_lines_label
         self.toast(f"Hint shows {lines} {plural} — {note}." if note else
                    f"Hint shows {lines} {plural}.", PANEL_COLORS['text_dim'])
 
@@ -910,6 +941,10 @@ class Game:
         self.ui.hint_workers = workers
         self.hints.set_workers(workers)
         self.dirty = True
+        if self.ui.uses_network_hints:
+            self.toast(f"Hint cores set to {workers} — switch Hint AI to A-B to use it.",
+                       PANEL_COLORS['warn'])
+            return
         if not self.ui.show_hint:
             self.toast(f"Hints will search {workers} at once — turn hints on to use it.",
                        PANEL_COLORS['warn'])
@@ -982,6 +1017,29 @@ class Game:
         self.save_prefs()
         self.dirty = True
 
+    def toggle_hint_engine(self):
+        """Switch hints between alpha-beta search and the policy-value network + MCTS.
+
+        Mirrors `toggle_engine`: checks availability without importing torch.
+        """
+        if self.ui.uses_network_hints:
+            self.ui.hint_engine = 'alphabeta'
+            self.toast("Hints: alpha-beta search.", PANEL_COLORS['text_dim'])
+        else:
+            from nn import backend
+            if not backend.available():
+                self.toast("No network for hints — %s." % backend.unavailable_reason(),
+                           PANEL_COLORS['warn'])
+                return
+            self.ui.hint_engine = 'network'
+            self.ui.hint_net_seconds = self.ui.net_seconds
+            self.toast("Hints: network + MCTS.\n"
+                       f"Searches for {self.ui.net_seconds_text} a move (top lines are free).",
+                       PANEL_COLORS['accent'])
+        self.drop_hint()
+        self.save_prefs()
+        self.dirty = True
+
     def handle_button(self, name):
         if name == 'undo':
             self.undo_one_ply()
@@ -998,6 +1056,8 @@ class Game:
             self.toast(f"Hints {'on' if self.ui.show_hint else 'off'}.", PANEL_COLORS['text_dim'])
         elif name == 'toggle_engine':
             self.toggle_engine()
+        elif name == 'toggle_hint_engine':
+            self.toggle_hint_engine()
         elif name == 'toggle_flip':
             self.ui.flipped = not self.ui.flipped
             self.dirty = True

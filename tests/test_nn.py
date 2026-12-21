@@ -287,9 +287,24 @@ def test_the_front_ends_do_not_import_torch():
 def test_engine_setting_is_validated():
     import settings
     assert settings.DEFAULTS["engine"] == "alphabeta", "the search stays the default"
+    assert settings.DEFAULTS["hint_engine"] == "alphabeta"
     assert set(settings.ENGINE_CHOICES) == {"alphabeta", "network"}
     for choice in settings.ENGINE_CHOICES:
         assert choice in settings.ENGINE_LABELS
+
+
+def test_find_checkpoint_defaults_to_strongest_milestone():
+    """Without MINIZERO_CHECKPOINT, the backend picks the highest-version tracked
+    milestone under weights/ (currently v0.5), rather than an older bootstrap net."""
+    from nn import backend
+    old = os.environ.pop(backend.ENV_CHECKPOINT, None)
+    try:
+        chosen = backend.find_checkpoint()
+        assert chosen is not None and os.path.exists(chosen)
+        assert "v0.5-fewer-sims-beats-record" in chosen
+    finally:
+        if old is not None:
+            os.environ[backend.ENV_CHECKPOINT] = old
 
 def test_the_network_budget_ladder_matches_the_backend():
     """The GUI's default has to be a rung of its own ladder, or `load()` silently
@@ -417,6 +432,37 @@ def test_the_network_score_is_white_relative_on_both_sides():
 
     assert (mirror(black_move[0]), mirror(black_move[1])) == (white_move[0], white_move[1]), (
         "the mirrored position was not answered with the mirrored move")
+
+
+def test_backend_find_top_moves_returns_ranked_legal_moves():
+    """NN hints pull top-K ranked moves directly from one MCTS search, with white-relative
+    centipawn scores calibrated for self-play outcome heads as well as teacher nets."""
+    from gamestate import GameState
+    from nn import backend
+
+    if not backend.available():
+        pytest.skip("no trained checkpoint on this machine")
+
+    gs = GameState()
+    gs.setup_initial_board()
+    legal = set(gs.get_all_legal_moves())
+
+    ranked = backend.find_top_moves(gs, top_n=3, seconds=0.25)
+    assert 1 <= len(ranked) <= 3
+    moves = [m for m, _ in ranked]
+    assert len(set(moves)) == len(moves), "ranked hints contained duplicate moves"
+    for move, score in ranked:
+        assert move in legal
+        assert score is None or isinstance(score, float)
+
+    # Proven mate in one on both colours must rank the mating move first with a real
+    # white-relative score (not collapsed to +-0.01 by a 1.0 self-play value_scale).
+    white = _python_state("k5/6/1K4/6/6/5R w")
+    black = _python_state("r5/6/6/4k1/6/5K b")
+    w_ranked = backend.find_top_moves(white, top_n=3, seconds=0.2)
+    b_ranked = backend.find_top_moves(black, top_n=3, seconds=0.2)
+    assert w_ranked and w_ranked[0][1] > 100.0
+    assert b_ranked and b_ranked[0][1] < -100.0
 
 
 # ---------------------------------------------------------------------------

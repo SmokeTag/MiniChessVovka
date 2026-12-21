@@ -504,7 +504,7 @@ def _draw_header(screen, layout, view, ui):
         label = f"Finding {lines}… {elapsed:0.1f}s" if elapsed >= 1.0 else f"Finding {lines}…"
         _text(screen, label, get_font(layout.font_size(14)),
               HIGHLIGHT_COLORS['hint_active'], midleft=(row.x + layout.s(32), row.centery))
-        _text(screen, f"depth {ui.hint_depth}", get_font(layout.font_size(12)),
+        _text(screen, ui.hint_budget_label, get_font(layout.font_size(12)),
               PANEL_COLORS['text_dim'], midright=(row.right - layout.s(10), row.centery))
     elif ui.show_hint and ui.hint_move:
         pygame.draw.rect(screen, (52, 44, 66), row, border_radius=layout.s(6))
@@ -549,34 +549,42 @@ def _draw_controls(screen, layout, ui, hits):
 
     _draw_stepper(screen, layout, hits, mouse, row=3, name='depth',
                   title=f"Depth {ui.depth}", note=ui.depth_label,
-                  at_min=not ui.can_depth_down, at_max=not ui.can_depth_up)
+                  at_min=not ui.can_depth_down, at_max=not ui.can_depth_up,
+                  muted=ui.uses_network and ui.uses_network_hints)
     _draw_stepper(screen, layout, hits, mouse, row=4, name='lines',
                   title=f"{ui.hint_lines} hint line" + ("" if ui.hint_lines == 1 else "s"),
                   note=ui.hint_lines_label,
                   at_min=not ui.can_lines_down, at_max=not ui.can_lines_up,
                   muted=not ui.show_hint)
     busy = ui.hint_active
+    workers_note = ("1 GPU search" if ui.uses_network_hints
+                    else f"{busy} searching" if busy else ui.hint_workers_label)
     _draw_stepper(screen, layout, hits, mouse, row=5, name='workers',
                   title=f"{ui.hint_workers} hint core" + ("" if ui.hint_workers == 1 else "s"),
-                  note=(f"{busy} searching" if busy else ui.hint_workers_label),
+                  note=workers_note,
                   at_min=not ui.can_workers_down, at_max=not ui.can_workers_up,
-                  muted=not ui.show_hint)
+                  muted=not ui.show_hint or ui.uses_network_hints)
 
-    net = ui.engine == 'network'
-    button('toggle_engine', layout.button_grid(6, 0, span=2),
-           f"Engine: {ui.engine_label}",
+    net = ui.uses_network
+    button('toggle_engine', layout.button_grid(6, 0),
+           "Engine",
            HIGHLIGHT_COLORS['trainer'] if net else HIGHLIGHT_COLORS['neutral'],
            badge="NET" if net else "A-B",
            badge_color=(18, 78, 78) if net else (54, 52, 58))
+    hint_net = ui.uses_network_hints
+    button('toggle_hint_engine', layout.button_grid(6, 1),
+           "Hint AI",
+           HIGHLIGHT_COLORS['hint_active'] if hint_net else HIGHLIGHT_COLORS['neutral'],
+           badge="NET" if hint_net else "A-B",
+           badge_color=(74, 48, 120) if hint_net else (54, 52, 58))
 
     # The network's budget is a time, not a depth — one simulation costs whatever the
     # position makes it cost, so only the clock is a promise the GUI can keep. Directly
-    # under the Engine button because it is meaningless without it, and muted rather
-    # than hidden so the ladder does not appear and disappear under the cursor.
+    # under the Engine / Hint AI buttons and muted only when neither uses the network.
     _draw_stepper(screen, layout, hits, mouse, row=7, name='nettime',
                   title=f"Network {ui.net_seconds_text}", note=ui.net_seconds_label,
                   at_min=not ui.can_net_down, at_max=not ui.can_net_up,
-                  muted=not net)
+                  muted=not ui.uses_any_network)
 
     button('save_book', layout.button_grid(8, 0, span=2), "Save position to book",
            HIGHLIGHT_COLORS['trainer'], enabled=ui.can_save_book,
@@ -635,15 +643,16 @@ def _draw_analysis(screen, layout, ui):
     _text(screen, "HINT LINES", get_font(layout.font_size(11), bold=True),
           PANEL_COLORS['text_faint'],
           midleft=(area.x + layout.s(8), area.y + head_h // 2))
-    _text(screen, f"depth {ui.hint_depth}", get_font(layout.font_size(11)),
+    _text(screen, ui.hint_budget_label, get_font(layout.font_size(11)),
           PANEL_COLORS['text_faint'],
           midright=(area.right - layout.s(8), area.y + head_h // 2))
 
     ranked = ui.hint_ranked
     if not ranked:
+        waiting = "Waiting for GPU…" if ui.uses_network_hints else "Waiting for a free core…"
         note = ("Finding a hint…" if ui.hint_pending else
                 "Hints are off" if not ui.show_hint else
-                "Waiting for a free core…" if ui.hint_waiting_for_core else
+                waiting if ui.hint_waiting_for_core else
                 "No suggestion yet")
         _text(screen, note, get_font(layout.font_size(12)), PANEL_COLORS['text_faint'],
               midleft=(area.x + layout.s(10), area.y + head_h + layout.analysis_row_h // 2))

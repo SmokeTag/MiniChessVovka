@@ -26,8 +26,7 @@ class AIThread(threading.Thread):
     `engine` selects the backend: "alphabeta" is the search at `depth`, "network" is the
     policy-value net searched with MCTS for `net_seconds` (nn/backend.py). The two
     budgets are different quantities and neither is a cap on the other -- a network move
-    ignores `depth` and an alpha-beta move ignores `net_seconds`. Hints always use the
-    search: the network has no depth to vary and no ranked lines to show.
+    ignores `depth` and an alpha-beta move ignores `net_seconds`.
     """
 
     def __init__(self, gamestate, depth, engine="alphabeta", net_seconds=None):
@@ -70,21 +69,28 @@ class AIThread(threading.Thread):
 class HintThread(threading.Thread):
     """The human's hint: the top `lines` moves, ranked, with scores.
 
-    `lines > 1` runs a MultiPV search — the only way ranks 2+ carry real scores rather
-    than alpha-beta bounds, and 2.4-4.4x the cost of a single-PV search at the same
-    depth. That is why the count is a user-facing setting rather than a constant.
+    Under `engine="alphabeta"`, `lines > 1` runs a MultiPV search — the only way ranks
+    2+ carry real scores rather than alpha-beta bounds, and 2.4-4.4x the cost of a
+    single-PV search at the same depth. Under `engine="network"`, MCTS searches for
+    `net_seconds` and reads the top `lines` moves directly from the root tree at no
+    extra cost; `nn.backend` is imported lazily inside `run()` so torch stays out of
+    startup.
     """
 
-    def __init__(self, gamestate, depth=8, lines=1):
+    def __init__(self, gamestate, depth=8, lines=1, engine="alphabeta", net_seconds=None):
         threading.Thread.__init__(self)
         self.gamestate = copy.deepcopy(gamestate)
         self.depth = depth
         self.lines = max(1, int(lines))
+        self.engine = engine
+        self.net_seconds = net_seconds
         self.ranked = []
+        self.simulations = 0
         self.done = False
         self.started_at = time.time()
         self.daemon = True
-        self.name = f"HintThread-{gamestate.current_turn}-L{self.lines}-{time.time():.0f}"
+        tag = f"N{net_seconds or 'def'}" if engine == "network" else f"D{depth}"
+        self.name = f"HintThread-{gamestate.current_turn}-{tag}-L{self.lines}-{time.time():.0f}"
 
     @property
     def best_move(self):
@@ -92,7 +98,12 @@ class HintThread(threading.Thread):
 
     def run(self):
         try:
-            if self.lines == 1:
+            if self.engine == "network":
+                from nn import backend
+                self.ranked = list(backend.find_top_moves(
+                    self.gamestate, top_n=self.lines, seconds=self.net_seconds) or [])
+                self.simulations, _ = backend.last_search_stats()
+            elif self.lines == 1:
                 move, score = find_best_move_with_score(self.gamestate, self.depth)
                 self.ranked = [(move, score)] if move else []
             else:
@@ -143,12 +154,24 @@ class HintPool:
         cores would waste the work twice."""
         self.workers = max(1, int(workers))
 
-    def submit(self, key, gamestate, depth, lines):
+    def submit(self, key, gamestate, depth, lines, engine="alphabeta", net_seconds=None):
         """Start a search for `key` if it is neither answered nor already running and a
-        core is free. Returns whether a thread was started."""
-        if key in self._results or key in self._running or len(self._running) >= self.workers:
+        slot is free. Returns whether a thread was started.
+
+        Alpha-beta hints fan out across up to `self.workers` CPU cores; network hints
+        run one at a time so concurrent GPU searches do not split a wall-clock budget.
+        """
+        if key in self._results or key in self._running:
             return False
-        thread = HintThread(gamestate, depth=depth, lines=lines)
+        if engine == "network":
+            if any(t.engine == "network" for t in self._running.values()):
+                return False
+        else:
+            ab_active = sum(1 for t in self._running.values() if t.engine != "network")
+            if ab_active >= self.workers:
+                return False
+        thread = HintThread(gamestate, depth=depth, lines=lines,
+                            engine=engine, net_seconds=net_seconds)
         thread.start()
         self._running[key] = thread
         return True

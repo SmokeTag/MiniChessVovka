@@ -116,9 +116,29 @@ def test_the_engine_toggle_is_present_and_its_own_control(game):
 
     buttons = g.hits['buttons']
     assert 'toggle_engine' in buttons, "the engine selector is not clickable"
+    assert 'toggle_hint_engine' in buttons, "the hint engine selector is not clickable"
     assert 'save_book' in buttons
     assert buttons['toggle_engine'] != buttons['save_book'], (
         "the engine toggle and the book button are the same rect again")
+    assert buttons['toggle_engine'] != buttons['toggle_hint_engine'], (
+        "the engine toggle and hint engine toggle share a rect")
+
+
+def test_hint_key_tracks_hint_engine_and_budget(game):
+    g = game.Game()
+    g.refresh_position_key()
+
+    g.ui.hint_engine = 'alphabeta'
+    ab_key = g.hint_key()
+    assert ab_key[1] == 'alphabeta'
+
+    g.ui.hint_engine = 'network'
+    net_key = g.hint_key()
+    assert net_key[1] == 'network'
+    assert net_key != ab_key
+
+    g.ui.net_seconds = 2.0
+    assert g.hint_key() != net_key
 
 
 def _differing_pixels(a, b):

@@ -98,37 +98,40 @@ no search.
 
 ## Choosing the engine
 
-The **Engine** button (below the steppers, above Save position to book) switches the AI's moves between the
-alpha-beta search and the network searched with MCTS (`nn/backend.py`, `docs/ZERO.md`). It
-defaults to the search, and the setting persists in `gui_settings.json`.
+Row 6 (below the steppers, above the Network time stepper) carries two toggles: **Engine**
+switches the AI's moves between alpha-beta search and the network searched with MCTS
+(`nn/backend.py`, `docs/ZERO.md`), and **Hint AI** switches hints between alpha-beta and
+network + MCTS independently. Both default to alpha-beta on a fresh config and persist in
+`gui_settings.json` (`engine` and `hint_engine`; upgrading an existing file without
+`hint_engine` inherits `engine`).
 
-- **Selecting the network is what loads torch.** `thread_utils.AIThread` imports
-  `nn.backend` inside `run()`, never at module scope, so a user who never touches the
-  button never pays for the CUDA stack — and the several seconds of first import happen
-  on the worker thread, where the "search never blocks the UI" invariant already covers
-  them. `tests/test_nn.py::test_the_front_ends_do_not_import_torch` checks this in a
-  subprocess, because in-process it would prove nothing.
-- **The toggle refuses rather than breaking.** `backend.available()` answers from the
+- **Selecting the network is what loads torch.** `thread_utils.AIThread` and
+  `thread_utils.HintThread` import `nn.backend` inside `run()`, never at module scope, so a
+  user who never selects the network never pays for the CUDA stack — and the several seconds
+  of first import happen on the worker thread, where the "search never blocks the UI"
+  invariant already covers them. `tests/test_nn.py::test_the_front_ends_do_not_import_torch`
+  checks this in a subprocess, because in-process it would prove nothing.
+- **The toggles refuse rather than breaking.** `backend.available()` answers from the
   filesystem without importing torch, and `unavailable_reason()` says which of "torch is
   not installed" and "no trained checkpoint" applies. Both must agree on every branch or
   the GUI formats `None` into a toast.
-- **The checkpoint is the newest `best.pt`** under `$MINIZERO_DATA/checkpoints/*/`, or
-  `$MINIZERO_CHECKPOINT`. Training a new one is enough to make the GUI play it; there is
-  no second place to update and so no way for the two to disagree.
+- **The checkpoint defaults to the highest-version tracked milestone** under
+  `weights/v*/best.pt` (currently `v0.5-fewer-sims-beats-record`), falling back to the
+  newest `best.pt` under `$MINIZERO_DATA/checkpoints/*/`. Setting `$MINIZERO_CHECKPOINT`
+  overrides both for testing any run under `$MINIZERO_DATA/zero/`.
 - **The readout says `network`, not `depth N`.** `set_search_score` takes the source
   because "static", "depth 10" and "network" are different claims about the same number.
-  The network has no depth, so `player_label` says "network · 0.5s" and the thinking row
-  (`ui.think_label`) names the budget rather than a search that did not happen. The score
-  is the MCTS root's mean value put back through `VALUE_SCALE * atanh(v)` and flipped
-  into the white-relative convention everything else in the app speaks — **but it is not
-  a trustworthy position assessment**: the value head carries a side-to-move bias from
-  its teacher set and reads about +178cp at the opening position, where the search says
-  +6. The tree averages that bias rather than removing it. Read the moves, not the number
-  (`docs/ZERO.md`).
-- **Hints always use the search.** The network has no depth to vary and no ranked lines
-  to show, so the hint path is untouched.
+  The network has no depth, so `player_label` and the hint header say "network · 0.5s" and
+  the thinking row (`ui.think_label`) names the budget rather than a search that did not
+  happen. For self-play checkpoints (`value_scale == 1.0`), root win-loss values in
+  `[-1, 1]` are mapped through `400 * atanh(v)` (and solver-proven mates to
+  `±CHECKMATE_SCORE`) into the white-relative centipawn convention everything else speaks.
+- **Network hints read top lines from MCTS at no extra cost.** Unlike alpha-beta MultiPV,
+  `backend.find_top_moves` ranks the root's visited moves (with solver-proven mates first)
+  from a single MCTS search of `net_seconds`. Network hints run one at a time in `HintPool`
+  so concurrent GPU searches do not split the clock budget.
 - **Every control needs a grid row of its own.** The controls grid is nine rows: 0-2
-  buttons, 3-5 the hint/depth steppers, 6 the Engine button, 7 the network's budget, 8
+  buttons, 3-5 the hint/depth steppers, 6 Engine & Hint AI, 7 the network's budget, 8
   Save position to book. `layout.controls_h` counts them, so adding a control means
   bumping that count as well as picking a free row. Reusing an occupied row makes the two
   controls fail in opposite directions — drawing is sequential so the later one paints

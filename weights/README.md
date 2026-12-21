@@ -24,16 +24,14 @@ replacing an artefact nobody can regenerate.
 
 ## Restoring one
 
+By default, `nn/backend.py` picks the highest-version milestone under `weights/v*/best.pt`
+(currently `v0.5-fewer-sims-beats-record`), falling back to `$MINIZERO_DATA/checkpoints/*/best.pt`.
+To play an older milestone or an experimental run from `$MINIZERO_DATA/zero/`, override it:
+
 ```bash
 export MINIZERO_CHECKPOINT=$PWD/weights/v0.2-bootstrap-150k/best.pt
 ./play.sh
 ```
-
-`nn/backend.py` otherwise plays the newest `best.pt` under
-`$MINIZERO_DATA/checkpoints/*/`, which is convenient day to day — training a new network
-is enough to make the GUI play it — and is exactly why milestones need somewhere else to
-live. Every training run silently takes over the GUI, and a rerun under the same run name
-overwrites the file outright.
 
 ## What goes here, and what does not
 
